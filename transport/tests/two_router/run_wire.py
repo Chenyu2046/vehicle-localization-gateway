@@ -23,7 +23,9 @@ def profile(gateway):
     service["reliable"] = {"port": "50000", "enable-magic-cookies": "false"}
     return {
         "network": role, "routing": role, "prefix": "64",
-        "unicast": (GATEWAY if gateway else PROVIDER) + "%@INDEX@",
+        # ULA unicast is not link-local. A zone ID would make the SD self-
+        # filter compare unequal to the kernel's zone-free sender address.
+        "unicast": GATEWAY if gateway else PROVIDER,
         "applications": [a for a in local["applications"] if a["name"] == role],
         "logging": {"level": "warning", "console": "true", "dlt": "false"},
         # No service address or port is given to the receiver.
