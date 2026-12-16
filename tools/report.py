@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 FIELDS = ['kind', 'at_ns', 'epoch', 'sequence', 'captured_ns', 'decision', 'scenario']
-KINDS = ('send', 'receive', 'forward', 'replace', 'drop', 'alert', 'fast', 'slow')
+KINDS = ('send', 'receive', 'forward', 'replace', 'drop', 'alert', 'fast', 'slow', 'fast_use', 'slow_use')
 TRUTH = {'stationary': 'fresh', 'freeze': 'stale', 'restart': 'fresh',
          'late_old': 'stale', 'pressure': 'fresh'}
 DECISIONS = {'accepted', 'duplicate', 'older_epoch', 'out_of_order', 'expired', 'invalid'}
@@ -45,16 +45,27 @@ def parse_file(path):
                 raise ValueError(f'{where}: bad timestamp or unsigned value')
             if e.kind == 'send' and TRUTH[e.scenario] != e.decision:
                 raise ValueError(f'{where}: scenario conflicts with ground truth')
-            if e.kind == 'receive' and e.decision not in DECISIONS:
-                raise ValueError(f'{where}: unknown gateway decision: {e.decision}')
+            if e.kind in ('receive', 'fast_use', 'slow_use') and e.decision not in DECISIONS:
+                raise ValueError(f'{where}: unknown decision: {e.decision}')
             yield e
 
 
 def load_trace(folder):
     events = {k: [] for k in KINDS}
+    allowed = {'provider.csv': ('send',), 'provider_restart.csv': ('send',),
+               'gateway.csv': ('receive', 'forward', 'replace', 'drop', 'alert'),
+               'fast.csv': ('fast', 'fast_use'), 'slow.csv': ('slow', 'slow_use')}
     for path in sorted(folder.glob('*.csv')):
         if path.name not in ('resources.csv', 'processes.csv'):
+            if path.name not in allowed and (folder / 'manifest.json').is_file():
+                raise ValueError(f'{path.name}: unexpected event file in a process run')
             for e in parse_file(path):
+                if e.kind not in allowed.get(path.name, KINDS):
+                    raise ValueError(f'{path.name}: unexpected event kind {e.kind}')
+                if path.name == 'provider_restart.csv' and e.scenario not in ('restart', 'late_old'):
+                    raise ValueError('wrong workload in restarted provider')
+                if path.name == 'provider.csv' and e.scenario in ('restart', 'late_old'):
+                    raise ValueError('recovery must come from a new provider process')
                 events[e.kind].append(e)
     for values in events.values():
         values.sort(key=lambda e: e.at_ns)
@@ -128,6 +139,25 @@ def verify_source(sent):
             prior_fresh = identity
 
 
+def point_of_use(events, reader, deadline_ns, required):
+    raw, used = events[reader], events[reader + '_use']
+    if required or used:
+        if len(raw) != len(used):
+            raise ValueError(f'{reader}: missing or extra point-of-use observations')
+        for delivered, item in zip(raw, used):
+            if delivered.key() != item.key() or delivered.at_ns > item.at_ns:
+                raise ValueError(f'{reader}: mismatched callback and use trace')
+    decisions = collections.Counter(e.decision for e in used)
+    ages = [e.at_ns - e.captured_ns for e in used]
+    accepted = [e.at_ns - e.captured_ns for e in used if e.decision == 'accepted']
+    return {'n': len(used), 'accepted': len(accepted), 'expired': decisions['expired'],
+            'decisions': dict(sorted(decisions.items())),
+            'past_deadline': sum(age >= deadline_ns for age in ages),
+            'accepted_past_deadline': sum(age >= deadline_ns for age in accepted),
+            'age_us': distribution(age / 1000 for age in ages),
+            'accepted_age_us': distribution(age / 1000 for age in accepted)}
+
+
 def summarize(folder, deadline_ns):
     events = load_trace(folder)
     verify_source(events['send'])
@@ -155,6 +185,13 @@ def summarize(folder, deadline_ns):
         scenarios[name] = counts
     stale = [e for e in received if TRUTH[e.scenario] == 'stale']
     fresh = [e for e in received if TRUTH[e.scenario] == 'fresh']
+    # "Stale" here means replayed by the source; a repeated sample ID can
+    # already be a replay long before it is 200 ms old.
+    def past_deadline(e):
+        return e.at_ns - e.captured_ns >= deadline_ns
+
+    old = [e for e in stale if past_deadline(e)]
+    on_time = [e for e in fresh if not past_deadline(e)]
     pressure = {}
     for kind in ('send', 'receive', 'forward', 'fast', 'slow'):
         series = [e for e in events[kind] if e.scenario == 'pressure']
@@ -166,6 +203,8 @@ def summarize(folder, deadline_ns):
               and (restart is None or e.at_ns < restart)]
     alarm = alerts[0] if alerts else None
     cached = next((e for e in sent if e.scenario == 'freeze'), None)
+    if alarm and alarm[2:5] != cached[2:5]:
+        raise ValueError('freeze alarm identifies a different sample')
     alarm_ns = alarm.at_ns if alarm else None
     boot_ns = None
     launches = folder / 'processes.csv'
@@ -182,6 +221,12 @@ def summarize(folder, deadline_ns):
         'gateway': {'fresh_received': len(fresh), 'stale_received': len(stale),
                     'fresh_rejected': sum(e.decision != 'accepted' for e in fresh),
                     'stale_accepted': sum(e.decision == 'accepted' for e in stale),
+                    'fresh_within_deadline': len(on_time),
+                    'fresh_rejected_within_deadline': sum(e.decision != 'accepted' for e in on_time),
+                    'stale_past_deadline': len(old),
+                    'stale_accepted_past_deadline': sum(e.decision == 'accepted' for e in old),
+                    'fast_past_deadline': sum(past_deadline(e) for e in events['fast']),
+                    'slow_past_deadline': sum(past_deadline(e) for e in events['slow']),
                     'input_gap': len(sent) - len(received),
                     'accepted_not_published': len(accepted) - len(forwarded),
                     'slot_replacements': len(events['replace']),
@@ -199,11 +244,14 @@ def summarize(folder, deadline_ns):
         'pressure': pressure,
     }
     meta = folder / 'manifest.json'
+    manifest = {}
     if meta.is_file():
         manifest = json.loads(meta.read_text(encoding='utf-8'))
         if not manifest.get('complete') or manifest.get('deadline_ms') != deadline_ns / 1e6:
             raise ValueError(f'{folder}: incomplete run or deadline differs from manifest')
         result['manifest'] = manifest
+    result['use'] = {reader: point_of_use(events, reader, deadline_ns, 'use_guard' in manifest)
+                     for reader in ('fast', 'slow')}
     stats = folder / 'resources.csv'
     if stats.is_file():
         by_role = collections.defaultdict(list)
@@ -226,7 +274,7 @@ def summarize(folder, deadline_ns):
     return result
 
 
-def check(result, mode, baseline=False):
+def check(result, mode, baseline=False, axis='gateway'):
     errors = []
     scenarios = result['scenarios']
     gateway = result['gateway']
@@ -234,8 +282,19 @@ def check(result, mode, baseline=False):
     if manifest:
         if manifest['scenario'] != mode:
             errors.append('wrong workload for this check')
-        if manifest['mode'] != ('passthrough' if baseline else 'gate'):
+        if manifest['mode'] != ('passthrough' if baseline and axis == 'gateway' else 'gate'):
             errors.append('run manifest disagrees with assigned arm')
+        if 'use_guard' in manifest:
+            guard = manifest['use_guard']
+            if guard not in ('on', 'off') or not manifest.get('dds_matched_before_provider'):
+                errors.append('missing reader match or invalid point-of-use mode')
+            for reader, use in result['use'].items():
+                if guard == 'on' and use['accepted_past_deadline']:
+                    errors.append(f'{reader}: overdue sample accepted at point of use')
+                if guard == 'off' and use['accepted'] != use['n']:
+                    errors.append(f'{reader}: unguarded use did not accept every callback')
+                if use['n'] == 0:
+                    errors.append(f'{reader}: no point-of-use evidence')
         if mode == 'pressure' and result['pressure']['send']['n'] != manifest['pressure_count']:
             errors.append('producer did not emit the requested count')
         if mode == 'smoke':
@@ -251,6 +310,17 @@ def check(result, mode, baseline=False):
             errors.append('mixed or missing pressure workload')
         if any(result['pressure'][k]['n'] < 2 for k in ('send', 'receive', 'forward', 'fast', 'slow')):
             errors.append('pressure path must reach both readers; need at least two events per stage')
+        if axis == 'consumer':
+            use = result['use']
+            expected = 'off' if baseline else 'on'
+            if not manifest or manifest.get('use_guard') != expected:
+                errors.append('wrong consumer guard for this arm')
+            if not use['fast']['accepted']:
+                errors.append('no fresh sample used by fast reader')
+            if baseline and not use['slow']['accepted_past_deadline']:
+                errors.append('late-use control did not reproduce a late acceptance')
+            if not baseline and (not use['slow']['expired'] or use['slow']['accepted']):
+                errors.append('slow guarded reader must expire all intentionally delayed callbacks')
         return errors
     for scenario in ('stationary', 'freeze', 'restart', 'late_old'):
         row = scenarios.get(scenario)
@@ -283,14 +353,16 @@ def check(result, mode, baseline=False):
     return errors
 
 
-def compare(candidate, baseline, deadline, workload=None):
-    result = {'schema': 1, 'runs': {}, 'errors': []}
+def compare(candidate, baseline, deadline, workload=None, axis='gateway'):
+    if axis == 'consumer' and workload != 'pressure':
+        raise ValueError('consumer axis requires a pressure workload')
+    result = {'schema': 2, 'axis': axis, 'runs': {}, 'errors': []}
     for role, folder in [('candidate', candidate), ('baseline', baseline)]:
         if folder is None:
             continue
         run = result['runs'][role] = summarize(folder, deadline)
         if workload:
-            result['errors'].extend(f'{role}: {e}' for e in check(run, workload, role == 'baseline'))
+            result['errors'].extend(f'{role}: {e}' for e in check(run, workload, role == 'baseline', axis))
     if baseline:
         names = {v['trace_sha256'] for v in result['runs'].values()}
         result['same_logical_trace'] = len(names) == 1
@@ -300,8 +372,9 @@ def compare(candidate, baseline, deadline, workload=None):
         if any(manifests) and not all(manifests):
             result['errors'].append('one arm is missing a manifest')
         elif all(manifests):
-            for key in ('requested_hz', 'slow_ms', 'pressure_count', 'deadline_ms',
-                        'scenario', 'sha256', 'domain_id', 'rmw_requested'):
+            controls = ('requested_hz', 'slow_ms', 'pressure_count', 'deadline_ms', 'scenario',
+                        'sha256', 'domain_id', 'rmw_requested', 'extra_settle_s')
+            for key in controls + (('use_guard',) if axis == 'gateway' else ('mode',)):
                 if manifests[0].get(key) != manifests[1].get(key):
                     result['errors'].append(f'workload mismatch: {key}')
     return result
@@ -313,13 +386,14 @@ def main():
     parser.add_argument('--baseline', type=Path)
     parser.add_argument('--deadline-ms', required=True, type=float)
     parser.add_argument('--check', choices=('smoke', 'pressure'))
+    parser.add_argument('--axis', choices=('gateway', 'consumer'), default='gateway')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     if not math.isfinite(args.deadline_ms) or not 0 < args.deadline_ms <= 86_400_000:
         parser.error('deadline-ms must be in (0, 86400000]')
     deadline = int(args.deadline_ms * 1e6)
     try:
-        result = compare(args.candidate, args.baseline, deadline, args.check)
+        result = compare(args.candidate, args.baseline, deadline, args.check, args.axis)
     except (OSError, KeyError, ValueError, csv.Error) as exc:
         parser.error(str(exc))
     payload = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + '\n'

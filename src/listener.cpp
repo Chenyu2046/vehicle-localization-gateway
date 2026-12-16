@@ -8,6 +8,12 @@ int main(int argc, char** argv) try {
     const auto name=env("VLG_LISTENER","fast");
     if (name!="fast" && name!="slow") throw std::invalid_argument("invalid VLG_LISTENER");
     const auto delay=std::chrono::milliseconds(amount("VLG_SLOW_MS",name=="slow"?"25":"0",0,5000));
+    const auto guard_mode=env("VLG_USE_GUARD","on");
+    if (guard_mode!="on" && guard_mode!="off") throw std::invalid_argument("invalid VLG_USE_GUARD");
+    const auto deadline=amount("VLG_DEADLINE_MS","200",1,10000)*1000000ULL;
+    const bool guard_enabled=guard_mode=="on";
+    const auto use_kind=name+"_use";
+    FreshnessGate use_gate(deadline);  // One per consumer; callbacks run on the single-threaded executor.
     header();
     rclcpp::init(argc,argv,rclcpp::InitOptions{},rclcpp::SignalHandlerOptions::None);
     signals();
@@ -15,8 +21,14 @@ int main(int argc, char** argv) try {
     auto qos=rclcpp::QoS(16).best_effort().durability_volatile();
     auto subscription=node->create_subscription<std_msgs::msg::String>("vlg/fix",qos,
         [&](const std_msgs::msg::String::ConstSharedPtr msg) {
-            if (auto result=decode(msg->data)) log(name.c_str(),*result,"delivered");
+            const auto result=decode(msg->data);
+            if (result) log(name.c_str(),*result,"delivered");
             if (delay.count()) std::this_thread::sleep_for(delay);
+            if (!result) return;
+            // DDS delivery isn't the time of use. Budget includes DDS wait and application work.
+            const auto now=mono_ns();
+            const auto decision=guard_enabled ? use_gate.observe(result->sample,now) : Decision::accepted;
+            log(use_kind.c_str(),*result,to_string(decision),now);
         });
     std::cerr << "VLG_LISTENER_STARTED" << std::endl;
     rclcpp::executors::SingleThreadedExecutor executor;

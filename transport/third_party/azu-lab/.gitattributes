@@ -1,0 +1,2 @@
+# Keep pinned upstream fixtures byte-identical on checkout.
+* -text

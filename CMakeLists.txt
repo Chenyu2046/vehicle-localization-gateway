@@ -31,5 +31,16 @@ if(VLG_FULL_STACK)
   target_link_libraries(vlg_listener PRIVATE vlg_core Threads::Threads)
   ament_target_dependencies(vlg_gateway PUBLIC rclcpp std_msgs)
   ament_target_dependencies(vlg_listener PUBLIC rclcpp std_msgs)
+  if(BUILD_TESTING)
+    find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+    add_executable(vlg_listener_use_probe tests/listener_use_probe.cpp)
+    target_link_libraries(vlg_listener_use_probe PRIVATE vlg_core Threads::Threads)
+    ament_target_dependencies(vlg_listener_use_probe PUBLIC rclcpp std_msgs)
+    add_test(NAME vlg_listener_use_boundary
+      COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/check_listener_use.py"
+      "$<TARGET_FILE:vlg_listener>" "$<TARGET_FILE:vlg_listener_use_probe>")
+    set_tests_properties(vlg_listener_use_boundary PROPERTIES TIMEOUT 50 RESOURCE_LOCK vlg_dds_89
+      ENVIRONMENT "ROS_DOMAIN_ID=89;ROS_LOCALHOST_ONLY=0;RMW_IMPLEMENTATION=rmw_fastrtps_cpp;FASTRTPS_DEFAULT_PROFILES_FILE=${PROJECT_SOURCE_DIR}/deploy/fastdds-shm.xml")
+  endif()
   install(TARGETS vlg_provider vlg_gateway vlg_listener RUNTIME DESTINATION bin)
 endif()

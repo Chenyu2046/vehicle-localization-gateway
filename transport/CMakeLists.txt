@@ -9,9 +9,11 @@ find_package(vsomeip3 3.5.11 CONFIG REQUIRED)
 
 # Compile the reference GNSS deployment identifiers into the adapter. We do
 # not use a CommonAPI generator or claim compatibility with its String type.
-set(gnss_deployment "${CMAKE_CURRENT_SOURCE_DIR}/third_party/azu-lab/string/gnss.fdepl")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${gnss_deployment}")
-file(READ "${gnss_deployment}" gnss_fdepl)
+set(gnss_source "${CMAKE_CURRENT_SOURCE_DIR}/third_party/azu-lab/string")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${gnss_source}/gnss.fdepl" "${gnss_source}/gnss.fidl")
+file(READ "${gnss_source}/gnss.fdepl" gnss_fdepl)
+file(READ "${gnss_source}/gnss.fidl" gnss_fidl)
 foreach(id IN ITEMS ServiceID InstanceID EventID EventGroups)
   if(NOT gnss_fdepl MATCHES "SomeIp${id}[ \t]*=[ \t{]*([0-9]+)")
     message(FATAL_ERROR "Missing SomeIp${id} in GNSS deployment")
@@ -21,6 +23,11 @@ endforeach()
 if(NOT gnss_fdepl MATCHES "SomeIpReliable[ \t]*=[ \t]*true")
   message(FATAL_ERROR "Expected the reliable GNSS event deployment")
 endif()
+if(NOT gnss_fidl MATCHES "version[ \t{]+major[ \t]+([0-9]+)[ \t]+minor[ \t]+([0-9]+)")
+  message(FATAL_ERROR "Missing GNSS interface version")
+endif()
+set(VLG_major "${CMAKE_MATCH_1}")
+set(VLG_minor "${CMAKE_MATCH_2}")
 configure_file(src/deployment.hpp.in deployment.hpp @ONLY)
 
 add_library(vlg_someip STATIC src/someip.cpp)
@@ -32,6 +39,8 @@ if(BUILD_TESTING)
   find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
   add_executable(vlg_transport_probe tests/probe.cpp)
   target_link_libraries(vlg_transport_probe PRIVATE vlg_someip)
+  add_test(NAME vlg_gnss_deployment
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/derive_local.py" --check)
   add_test(NAME vlg_transport_local
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/run.py"
             "$<TARGET_FILE:vlg_transport_probe>" "${CMAKE_CURRENT_SOURCE_DIR}/config/local.json")

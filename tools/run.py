@@ -64,7 +64,7 @@ def run(args):
     # If the caller already has output, never mix a new run with it.
     out.mkdir(parents=True, exist_ok=False)
     env = {**os.environ, 'VSOMEIP_CONFIGURATION': str(config), 'VLG_MODE': args.mode,
-           'ROS_DOMAIN_ID': str(args.domain),
+           'ROS_DOMAIN_ID': str(args.domain), 'VLG_USE_GUARD': args.use_guard, 'VLG_EXPECT_READERS': '2',
            'ROS_LOG_DIR': str(out / 'ros_logs'), 'VLG_REPLAY_FILE': str(out / 'replay.vlg'),
            'VLG_DEADLINE_MS': str(args.deadline_ms), 'VLG_RATE': str(args.rate),
            'VLG_COUNT': str(args.count)}
@@ -79,6 +79,9 @@ def run(args):
         load_avg = None
     manifest = {
         'mode': args.mode, 'scenario': args.scenario, 'deadline_ms': args.deadline_ms,
+        'use_guard': args.use_guard, 'dds_matched_before_provider': False,
+        'expected_fix_readers': 2,
+        'extra_settle_s': args.discovery_s,
         'requested_hz': args.rate, 'slow_ms': args.slow_ms,
         'pressure_count': args.count if args.scenario == 'pressure' else None,
         'domain_id': args.domain, 'system': platform.system(), 'machine': platform.machine(),
@@ -137,6 +140,9 @@ def run(args):
             for role, proc in children.items():
                 marker = b'VLG_GATEWAY_STARTED' if role == 'gateway' else b'VLG_LISTENER_STARTED'
                 wait_for(lambda: marker in proc.stderr.read_bytes(), 12, f'{role} startup timeout')
+            wait_for(lambda: b'VLG_DDS_MATCHED' in children['gateway'].stderr.read_bytes(),
+                     12, 'DDS timeout: gateway did not match both readers')
+            manifest['dds_matched_before_provider'] = True
             settle(args.discovery_s)
             phases = (('provider', 'pressure'),) if args.scenario == 'pressure' else (
                 ('provider', 'phase1'), ('provider_restart', 'phase2'))
@@ -180,14 +186,19 @@ def parse_args(paired=False):
     p.add_argument('--scenario', choices=('smoke', 'pressure'), default='smoke')
     if paired:
         p.add_argument('--repeats', type=int, default=5, help='A/B pairs, alternating AB then BA')
+        p.add_argument('--axis', choices=('gateway', 'consumer'), default='gateway',
+                       help='vary gateway policy, or vary only the listener guard with a fixed gateway')
     else:
         p.add_argument('--mode', choices=('gate', 'passthrough'), default='gate')
     p.add_argument('--deadline-ms', type=int, default=200)
+    p.add_argument('--use-guard', choices=('on', 'off'), default='on',
+                   help='point-of-use check on both gateway-axis arms')
     p.add_argument('--rate', type=int, help='target Hz (smoke: 50; pressure: 1000)')
     p.add_argument('--count', type=int, default=3000, help='pressure source sample count')
     p.add_argument('--slow-ms', type=int, default=25)
     p.add_argument('--domain', type=int, default=78)
-    p.add_argument('--discovery-s', type=float, default=1.5)
+    p.add_argument('--discovery-s', type=float, default=0,
+                   help='extra settle delay after matching both readers (normally unnecessary)')
     args = p.parse_args()
     if args.rate is None:
         args.rate = 50 if args.scenario == 'smoke' else 1000
@@ -195,6 +206,9 @@ def parse_args(paired=False):
         p.error('repeats must be 1..100')
     if paired and args.scenario == 'smoke' and (args.rate != 50 or args.deadline_ms != 200):
         p.error('paired smoke has a fixed 50 Hz trace with a 200 ms capture deadline')
+    if paired and args.axis == 'consumer' and (
+            args.scenario != 'pressure' or args.slow_ms < args.deadline_ms or args.use_guard != 'on'):
+        p.error('consumer axis requires pressure and slow-ms >= deadline-ms; guard varies automatically')
     if not (1 <= args.rate <= 20_000 and 1 <= args.count <= 1_000_000 and
             0 < args.deadline_ms <= 10_000 and 0 <= args.slow_ms <= 5_000 and
             0 <= args.domain <= 101 and 0 <= args.discovery_s <= 30):

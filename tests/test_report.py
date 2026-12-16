@@ -84,6 +84,35 @@ class Comparison(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 're-stamped'):
             report.summarize(self.gate, 200)
 
+    def test_id_replays_and_expired_packets_are_different(self):
+        result = report.summarize(self.passthrough, 200)
+        self.assertEqual(result['gateway']['stale_accepted'], 3)
+        self.assertEqual(result['gateway']['stale_accepted_past_deadline'], 1)
+        self.assertEqual(result['gateway']['fast_past_deadline'], 1)
+        self.assertEqual(result['gateway']['fresh_rejected_within_deadline'], 0)
+
+    def test_require_stale_delivery_on_baseline(self):
+        base = report.summarize(self.passthrough, 200)
+        base['scenarios']['late_old']['fast'] = 0
+        self.assertIn('passthrough: fast listener did not observe late_old',
+                      report.check(base, 'smoke', baseline=True))
+
+    def test_alarm_is_for_the_frozen_sample(self):
+        for record in self.candidate:
+            if record[0] == 'alert':
+                record[3] += 1
+        self.replace_trace(self.candidate)
+        with self.assertRaisesRegex(ValueError, 'different sample'):
+            report.summarize(self.gate, 200)
+
+    def test_restart_must_reset_sequence_and_advance_epoch(self):
+        for record in self.candidate:
+            if record[-1] == 'restart':
+                record[3] = 2
+        self.replace_trace(self.candidate)
+        with self.assertRaisesRegex(ValueError, 'reset sequence'):
+            report.summarize(self.gate, 200)
+
     def test_do_not_credit_missing_gateway_traffic(self):
         del self.candidate[next(i for i, row in enumerate(self.candidate)
                                 if row[0] == 'receive' and row[-1] == 'freeze')]

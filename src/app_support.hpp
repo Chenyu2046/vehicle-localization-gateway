@@ -21,6 +21,7 @@ inline std::string env(const char* name, const char* fallback) {
 }
 inline unsigned amount(const char* name, const char* fallback, unsigned low, unsigned high) {
     auto s = env(name, fallback);
+    if (s.empty() || s.find_first_not_of("0123456789") != std::string::npos) throw std::invalid_argument(name);
     std::size_t pos = 0;
     auto val = std::stoul(s, &pos);
     if (pos != s.size() || val < low || val > high) throw std::invalid_argument(name);

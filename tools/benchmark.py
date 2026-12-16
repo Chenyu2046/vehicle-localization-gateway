@@ -17,10 +17,15 @@ else:
 COMMON = (
     'gateway.input_gap', 'gateway.fresh_received', 'gateway.fresh_rejected',
     'gateway.stale_received', 'gateway.stale_accepted', 'gateway.slot_replacements',
+    'gateway.fresh_within_deadline', 'gateway.fresh_rejected_within_deadline',
+    'gateway.stale_past_deadline', 'gateway.stale_accepted_past_deadline',
+    'gateway.fast_past_deadline', 'gateway.slow_past_deadline',
     'gateway.expired_in_queue', 'gateway.accepted_not_published', 'gateway.forward_to_fast_gap',
     'gateway.forward_to_slow_gap', 'counts.forward', 'counts.fast', 'counts.slow',
     'manifest.lifetime.gateway.mean_cpu_pct_one_core', 'manifest.lifetime.gateway.peak_rss_mib',
-)
+) + tuple(f'use.{reader}.{field}' for reader in ('fast', 'slow')
+          for field in ('n', 'accepted', 'expired', 'past_deadline', 'accepted_past_deadline',
+                        'age_us.p95', 'age_us.p99', 'accepted_age_us.p99'))
 SMOKE = (
     'freeze.alerts_in_window', 'freeze.last_capture_to_alert_ms', 'freeze.over_deadline_ms',
     'restart.first_send_to_fast_ms', 'restart.process_spawn_to_fast_ms',
@@ -47,8 +52,9 @@ def metrics(runs, scenario):
     return result
 
 
-def arm_order(index):
-    return ('passthrough', 'gate') if index % 2 == 0 else ('gate', 'passthrough')
+def arm_order(index, axis):
+    arms = ('passthrough', 'gate') if axis == 'gateway' else ('guard-off', 'guard-on')
+    return arms if index % 2 == 0 else arms[::-1]
 
 
 def save(path, payload):
@@ -58,7 +64,7 @@ def save(path, payload):
 def benchmark(args):
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    summary = {'schema': 1, 'scenario': args.scenario, 'requested_pairs': args.repeats,
+    summary = {'schema': 2, 'scenario': args.scenario, 'axis': args.axis, 'requested_pairs': args.repeats,
                'complete': False, 'pairs': [], 'errors': []}
     traces = set()
     configurations = set()
@@ -67,14 +73,18 @@ def benchmark(args):
         for index in range(args.repeats):
             pair = out / f'pair-{index + 1}'
             pair.mkdir()
-            order = arm_order(index)
+            order = arm_order(index, args.axis)
             summary['pairs'].append({'directory': pair.name, 'order': order, 'passed': False})
             save(out / 'summary.json', summary)
-            for mode in order:
-                print(f'{pair.name} {mode}: {args.scenario}', flush=True)
-                run.run(argparse.Namespace(**{**vars(args), 'out': pair / mode, 'mode': mode}))
-            checked = report.compare(pair / 'gate', pair / 'passthrough',
-                                     args.deadline_ms * 1_000_000, args.scenario)
+            for arm in order:
+                print(f'{pair.name} {arm}: {args.scenario}', flush=True)
+                mode = arm if args.axis == 'gateway' else 'gate'
+                guard = args.use_guard if args.axis == 'gateway' else arm.split('-')[1]
+                run.run(argparse.Namespace(**{**vars(args), 'out': pair / arm,
+                                               'mode': mode, 'use_guard': guard}))
+            baseline, candidate = arm_order(0, args.axis)
+            checked = report.compare(pair / candidate, pair / baseline,
+                                     args.deadline_ms * 1_000_000, args.scenario, args.axis)
             save(pair / 'report.json', checked)
             if checked['errors']:
                 raise ValueError('; '.join(checked['errors']))

@@ -15,7 +15,11 @@ run() {
     docker run --rm --init --network none --shm-size 256m \
         --cap-drop ALL --security-opt no-new-privileges \
         --user "$(id -u):$(id -g)" --mount "type=bind,source=$out,target=/evidence" \
-        "$image" python3 tools/benchmark.py --repeats "$repeats" "$@"
+        "$image" python3 "$@"
 }
-run --scenario smoke --out /evidence/smoke
-run --scenario pressure --rate 1000 --count 3000 --slow-ms 25 --out /evidence/pressure
+run tools/benchmark.py --scenario smoke --repeats "$repeats" --out /evidence/smoke
+run tools/health_smoke.py --out /evidence/health
+run tools/benchmark.py --scenario pressure --rate 1000 --count 3000 --slow-ms 25 \
+    --repeats "$repeats" --out /evidence/pressure
+run tools/benchmark.py --scenario pressure --axis consumer --rate 50 --count 80 --slow-ms 225 \
+    --repeats "$repeats" --out /evidence/consumer
