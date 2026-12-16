@@ -30,7 +30,7 @@ def fixture(folder, gate, origin):
     sample(10, 1, 0, 10, 'stationary', 'accepted')
     sample(20, 1, 1, 20, 'stationary', 'accepted')
     sample(30, 1, 1, 20, 'freeze', 'duplicate')
-    sample(40, 1, 1, 20, 'freeze', 'duplicate')
+    sample(240, 1, 1, 20, 'freeze', 'duplicate')
     if gate:
         record('alert', 220, 1, 1, 20, 'stale', 'stationary')
     sample(300, 2, 0, 300, 'restart', 'accepted')
@@ -87,8 +87,8 @@ class Comparison(unittest.TestCase):
     def test_id_replays_and_expired_packets_are_different(self):
         result = report.summarize(self.passthrough, 200)
         self.assertEqual(result['gateway']['stale_accepted'], 3)
-        self.assertEqual(result['gateway']['stale_accepted_past_deadline'], 1)
-        self.assertEqual(result['gateway']['fast_past_deadline'], 1)
+        self.assertEqual(result['gateway']['stale_accepted_past_deadline'], 2)
+        self.assertEqual(result['gateway']['fast_past_deadline'], 2)
         self.assertEqual(result['gateway']['fresh_rejected_within_deadline'], 0)
 
     def test_require_stale_delivery_on_baseline(self):
@@ -96,6 +96,34 @@ class Comparison(unittest.TestCase):
         base['scenarios']['late_old']['fast'] = 0
         self.assertIn('passthrough: fast listener did not observe late_old',
                       report.check(base, 'smoke', baseline=True))
+
+    def test_alarm_during_provider_downtime_does_not_prove_live_freeze(self):
+        for row in self.candidate:
+            if row[0] == 'alert':
+                row[1] = 1290
+        self.replace_trace(self.candidate)
+        process, result = self.compare()
+        self.assertNotEqual(process.returncode, 0)
+        self.assertIn('candidate: freeze alert not proven while replay traffic was still arriving',
+                      result['errors'])
+
+    def test_planned_restart_validation(self):
+        events = [e for e in report.parse_file(self.gate / 'sample.csv') if e.kind == 'send']
+        launches = {'provider': (1000, 44), 'provider_restart': (1290, 49)}
+        meta = {'scenario': 'smoke', 'restart_mode': 'kill',
+                'phase1': {'pid': 44, 'exit_cause': 'controlled_sigkill', 'signal_sent': 'SIGKILL',
+                           'ready_at_ns': 1250, 'signal_at_ns': 1260},
+                'lifetime': {'provider': {'exit_code': -9, 'expected_exit_code': -9, 'exit_observed_ns': 1270},
+                             'provider_restart': {'exit_code': 0}}}
+        rec = report.restart_audit(meta, launches, events, 1303)
+        self.assertEqual(rec['signal_to_fast_ms'], 0.000043)
+        self.assertEqual(rec['exit_observed_to_spawn_ms'], 0.000020)
+        meta['phase1']['signal_at_ns'] = 1280
+        with self.assertRaisesRegex(ValueError, 'inconsistent'):
+            report.restart_audit(meta, launches, events, 1303)
+        meta['lifetime']['provider']['exit_code'] = 0
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            report.restart_audit(meta, launches, events, 1303)
 
     def test_alarm_is_for_the_frozen_sample(self):
         for record in self.candidate:

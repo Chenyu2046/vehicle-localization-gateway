@@ -28,6 +28,8 @@ COMMON = (
                         'age_us.p95', 'age_us.p99', 'accepted_age_us.p99'))
 SMOKE = (
     'freeze.alerts_in_window', 'freeze.last_capture_to_alert_ms', 'freeze.over_deadline_ms',
+    'freeze.replays_received_after_alert', 'restart.signal_to_fast_ms',
+    'restart.exit_observed_to_spawn_ms', 'restart.exit_observed_to_fast_ms',
     'restart.first_send_to_fast_ms', 'restart.process_spawn_to_fast_ms',
     'scenarios.stationary.fast', 'scenarios.freeze.fast', 'scenarios.restart.fast', 'scenarios.late_old.fast',
 )
@@ -64,7 +66,9 @@ def save(path, payload):
 def benchmark(args):
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    summary = {'schema': 2, 'scenario': args.scenario, 'axis': args.axis, 'requested_pairs': args.repeats,
+    restart = args.restart if args.scenario == 'smoke' else None
+    summary = {'schema': 3, 'scenario': args.scenario, 'axis': args.axis, 'requested_pairs': args.repeats,
+               'restart_mode': restart or 'none',
                'complete': False, 'pairs': [], 'errors': []}
     traces = set()
     configurations = set()
@@ -84,7 +88,7 @@ def benchmark(args):
                                                'mode': mode, 'use_guard': guard}))
             baseline, candidate = arm_order(0, args.axis)
             checked = report.compare(pair / candidate, pair / baseline,
-                                     args.deadline_ms * 1_000_000, args.scenario, args.axis)
+                                     args.deadline_ms * 1_000_000, args.scenario, args.axis, restart)
             save(pair / 'report.json', checked)
             if checked['errors']:
                 raise ValueError('; '.join(checked['errors']))

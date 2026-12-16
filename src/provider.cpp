@@ -40,6 +40,17 @@ int main() try {
         }
         current.stage = Stage::freeze;
         for (unsigned i=0; i<25 && !exit_requested; ++i) { send(current,"stale"); tick(); }
+        if (env("VLG_HOLD_FOR_KILL","0")=="1" && !exit_requested) {
+            // Only used by the local failure harness. Keep the original
+            // process alive without publishing so it can be killed as-is.
+            std::cout << std::flush;
+            std::cerr << "VLG_PHASE1_READY_TO_KILL" << std::endl;
+            const auto end=std::chrono::steady_clock::now()+15s;
+            while (!exit_requested && std::chrono::steady_clock::now()<end) {
+                std::this_thread::sleep_for(10ms);
+            }
+            if (!exit_requested) throw std::runtime_error("kill harness did not stop phase1");
+        }
     } else if (phase == "phase2") {
         std::ifstream saved(replay_path);
         std::string body;

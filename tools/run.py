@@ -29,16 +29,19 @@ class Child:
             stderr=stack.enter_context(self.stderr.open('x', encoding='utf-8')))
         self.pid = self.p.pid
         self.rusage = None
+        self.expected_exit = 0
 
     def poll(self):
         if self.p.returncode is None:
             found, status, usage = os.wait4(self.pid, os.WNOHANG)
             if found:
                 self.p.returncode = os.waitstatus_to_exitcode(status)
-                duration = (NOW() - self.started) / 1e9
+                observed = NOW()
+                duration = (observed - self.started) / 1e9
                 self.rusage = {'role': self.role, 'seconds': duration,
                                'mean_cpu_pct_one_core': 100.0 * (usage.ru_utime + usage.ru_stime) / duration,
-                               'peak_rss_mib': usage.ru_maxrss / 1024, 'exit_code': self.p.returncode}
+                               'peak_rss_mib': usage.ru_maxrss / 1024, 'exit_code': self.p.returncode,
+                               'expected_exit_code': self.expected_exit, 'exit_observed_ns': observed}
         return self.p.returncode
 
     def sample(self, writer):
@@ -52,8 +55,28 @@ class Child:
             return
 
     def signal_if_running(self, sig):
-        if self.poll() is None:
-            os.kill(self.pid, sig)
+        if self.poll() is not None:
+            return False
+        # We own and exclusively reap the subprocess. Never target a process
+        # group, a PID supplied by a caller, or a PID read from a log.
+        if self.pid <= 0 or self.pid != self.p.pid:
+            raise RuntimeError('invalid child PID')
+        os.kill(self.pid, sig)
+        return True
+
+    def kill_after_phase1(self, out, audit):
+        if self.role != 'provider' or self.poll() is not None:
+            raise RuntimeError('phase1 provider is not running')
+        with (out / 'provider.csv').open(encoding='utf-8', newline='') as stream:
+            rows = list(csv.DictReader(stream))
+        expected = ['stationary'] * 30 + ['freeze'] * 25
+        if ([r.get('scenario') for r in rows] != expected or any(r.get('kind') != 'send' for r in rows)):
+            raise RuntimeError('phase1 not flushed: require 30 stationary and 25 freeze sends before kill')
+        audit['signal_at_ns'] = NOW()
+        if not self.signal_if_running(signal.SIGKILL):
+            raise RuntimeError('phase1 provider exited before controlled SIGKILL')
+        self.expected_exit = -int(signal.SIGKILL)
+        audit['signal_sent'] = 'SIGKILL'
 
 
 def run(args):
@@ -65,6 +88,7 @@ def run(args):
     out.mkdir(parents=True, exist_ok=False)
     env = {**os.environ, 'VSOMEIP_CONFIGURATION': str(config), 'VLG_MODE': args.mode,
            'ROS_DOMAIN_ID': str(args.domain), 'VLG_USE_GUARD': args.use_guard, 'VLG_EXPECT_READERS': '2',
+           'VLG_HOLD_FOR_KILL': '0',
            'ROS_LOG_DIR': str(out / 'ros_logs'), 'VLG_REPLAY_FILE': str(out / 'replay.vlg'),
            'VLG_DEADLINE_MS': str(args.deadline_ms), 'VLG_RATE': str(args.rate),
            'VLG_COUNT': str(args.count)}
@@ -79,6 +103,7 @@ def run(args):
         load_avg = None
     manifest = {
         'mode': args.mode, 'scenario': args.scenario, 'deadline_ms': args.deadline_ms,
+        'restart_mode': args.restart if args.scenario == 'smoke' else 'none',
         'use_guard': args.use_guard, 'dds_matched_before_provider': False,
         'expected_fix_readers': 2,
         'extra_settle_s': args.discovery_s,
@@ -112,7 +137,7 @@ def run(args):
             for proc in children.values():
                 status = proc.poll()
                 if status is not None:
-                    if status or not proc.role.startswith('provider'):
+                    if status != proc.expected_exit or not proc.role.startswith('provider'):
                         raise RuntimeError(f'{proc.role} exited unexpectedly ({status}); inspect {proc.stderr.name}')
                 elif now - previous_sample_ns >= 100_000_000:
                     proc.sample(resources)
@@ -147,13 +172,25 @@ def run(args):
             phases = (('provider', 'pressure'),) if args.scenario == 'pressure' else (
                 ('provider', 'phase1'), ('provider_restart', 'phase2'))
             for role, phase in phases:
-                proc = start(role, 'provider', VLG_PHASE=phase)
+                kill = phase == 'phase1' and args.restart == 'kill'
+                proc = start(role, 'provider', VLG_PHASE=phase, VLG_HOLD_FOR_KILL='1' if kill else '0')
                 planned = args.count if phase == 'pressure' else 55
-                wait_for(lambda: proc.poll() is not None, 18 + planned / args.rate,
-                         f'{role} timeout')
-                if proc.poll():
-                    raise RuntimeError(f'{role} exited with {proc.poll()}')
                 if phase == 'phase1':
+                    audit = manifest['phase1'] = {'pid': proc.pid, 'signal_sent': None}
+                if kill:
+                    def ready_to_kill():
+                        if proc.poll() is not None:
+                            raise RuntimeError('phase1 provider exited before controlled SIGKILL')
+                        return b'VLG_PHASE1_READY_TO_KILL' in proc.stderr.read_bytes().splitlines()
+                    wait_for(ready_to_kill, 18 + planned / args.rate, 'phase1 kill marker timeout')
+                    audit['ready_at_ns'] = NOW()
+                    proc.kill_after_phase1(out, audit)
+                wait_for(lambda: proc.poll() is not None, 3 if kill else 18 + planned / args.rate,
+                         f'{role} exit timeout')
+                if proc.poll() != proc.expected_exit:
+                    raise RuntimeError(f'{role} exited with {proc.poll()}, expected {proc.expected_exit}')
+                if phase == 'phase1':
+                    audit['exit_cause'] = 'controlled_sigkill' if kill else 'clean_exit'
                     settle(0.35)
             # Drain at most the configured 16 samples kept by a slow DDS reader.
             settle(0.3 + 16 * args.slow_ms / 1000)
@@ -168,7 +205,7 @@ def run(args):
                 proc.signal_if_running(signal.SIGKILL)
                 if proc.poll() is None:
                     proc.p.wait(timeout=3)
-            failures = [k for k, v in children.items() if v.poll() != 0]
+            failures = [k for k, v in children.items() if v.poll() != v.expected_exit]
             if failures:
                 manifest['complete'] = False
             manifest['lifetime'] = {k: v.rusage for k, v in children.items()}
@@ -184,6 +221,8 @@ def parse_args(paired=False):
     p.add_argument('--config', type=Path, default=ROOT / 'transport/config/local.json')
     p.add_argument('--out', type=Path, required=True, help='New run directory, must not already exist')
     p.add_argument('--scenario', choices=('smoke', 'pressure'), default='smoke')
+    p.add_argument('--restart', choices=('clean', 'kill'), default='clean',
+                   help='smoke only: clean phase1 exit or a controlled SIGKILL after the freeze')
     if paired:
         p.add_argument('--repeats', type=int, default=5, help='A/B pairs, alternating AB then BA')
         p.add_argument('--axis', choices=('gateway', 'consumer'), default='gateway',
@@ -200,6 +239,8 @@ def parse_args(paired=False):
     p.add_argument('--discovery-s', type=float, default=0,
                    help='extra settle delay after matching both readers (normally unnecessary)')
     args = p.parse_args()
+    if args.restart == 'kill' and args.scenario != 'smoke':
+        p.error('--restart kill is valid only for a smoke run')
     if args.rate is None:
         args.rate = 50 if args.scenario == 'smoke' else 1000
     if paired and not 1 <= args.repeats <= 100:

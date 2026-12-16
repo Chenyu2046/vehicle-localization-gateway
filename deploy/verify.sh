@@ -18,6 +18,7 @@ run() {
         "$image" python3 "$@"
 }
 run tools/benchmark.py --scenario smoke --repeats "$repeats" --out /evidence/smoke
+run tools/benchmark.py --scenario smoke --restart kill --repeats "$repeats" --out /evidence/kill
 run tools/health_smoke.py --out /evidence/health
 run tools/benchmark.py --scenario pressure --rate 1000 --count 3000 --slow-ms 25 \
     --repeats "$repeats" --out /evidence/pressure

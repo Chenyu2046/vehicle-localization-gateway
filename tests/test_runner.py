@@ -1,5 +1,7 @@
 """Orchestrator tests with isolated stub processes. These are NOT transport results."""
 import argparse
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -25,6 +27,19 @@ if ("ROS_LOCALHOST_ONLY" in os.environ or os.getenv("RMW_IMPLEMENTATION") != "rm
 if name == "vlg_provider" and os.getenv("VLG_TEST_FAIL"):
     sys.exit(17)
 print("kind,at_ns,epoch,sequence,captured_ns,decision,scenario")
+if name == "vlg_provider" and os.getenv("VLG_PHASE") == "phase1":
+    for i in range(30):
+        print(f"send,{i},1,{i},{i},fresh,stationary")
+    for i in range(24 if os.getenv("VLG_TEST_TRUNCATE") else 25):
+        print(f"send,{30+i},1,29,29,stale,freeze")
+    if os.getenv("VLG_HOLD_FOR_KILL") == "1" and not os.getenv("VLG_TEST_EARLY_EXIT"):
+        sys.stdout.flush()
+        print("VLG_PHASE1_READY_TO_KILL", file=sys.stderr, flush=True)
+        signal.alarm(8)
+        signal.pause()
+    sys.exit(0)
+if name == "vlg_provider" and os.getenv("VLG_PHASE") == "phase2" and os.getenv("VLG_HOLD_FOR_KILL") != "0":
+    sys.exit(21)
 for i in range(4):
     at = (i+1) * 1000000
     def emit(kind, delta, decision):
@@ -68,7 +83,10 @@ class Launcher(unittest.TestCase):
         self.args = argparse.Namespace(
             out=base / 'stub-runs', bin_dir=base, config=cfg, domain=78, repeats=2,
             scenario='pressure', deadline_ms=200, rate=1000, count=4, slow_ms=0, discovery_s=0,
-            axis='gateway', use_guard='on')
+            axis='gateway', use_guard='on', restart='clean')
+        output = redirect_stdout(io.StringIO())
+        output.__enter__()
+        self.addCleanup(output.__exit__, None, None, None)
 
     def test_counterbalanced_and_hash_checked(self):
         result = benchmark.benchmark(self.args)
@@ -130,6 +148,33 @@ class Launcher(unittest.TestCase):
         on.write_text('\n'.join(on.read_text().splitlines()[:-1]) + '\n')
         with self.assertRaisesRegex(ValueError, 'missing or extra'):
             report.summarize(on.parent, 1000000)
+
+    def test_controlled_signal_is_limited_to_phase1_child(self):
+        self.args.mode = 'gate'
+        self.args.scenario = 'smoke'
+        self.args.restart = 'kill'
+        m = benchmark.run.run(self.args)
+        self.assertTrue(m['complete'])
+        self.assertEqual(m['phase1']['exit_cause'], 'controlled_sigkill')
+        self.assertEqual(m['phase1']['signal_sent'], 'SIGKILL')
+        self.assertLessEqual(m['phase1']['ready_at_ns'], m['phase1']['signal_at_ns'])
+        for role, record in m['lifetime'].items():
+            self.assertEqual(record['exit_code'], -9 if role == 'provider' else 0)
+            self.assertEqual(record['exit_code'], record['expected_exit_code'])
+
+    def test_early_exit_and_truncation_cannot_be_counted_as_controlled_kill(self):
+        self.args.mode = 'gate'
+        self.args.scenario = 'smoke'
+        self.args.restart = 'kill'
+        for env in ('VLG_TEST_EARLY_EXIT', 'VLG_TEST_TRUNCATE'):
+            self.args.out = self.args.out.parent / env
+            with self.subTest(env=env), patch.dict(os.environ, {env: '1'}):
+                with self.assertRaisesRegex(RuntimeError, 'before controlled|not flushed'):
+                    benchmark.run.run(self.args)
+                m = json.loads((self.args.out / 'manifest.json').read_text())
+                self.assertFalse(m['complete'])
+                self.assertIsNone(m['phase1']['signal_sent'])
+                self.assertNotIn('provider_restart', m['lifetime'])
 
 
 if __name__ == '__main__':

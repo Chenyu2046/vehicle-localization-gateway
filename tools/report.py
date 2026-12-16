@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 import math
+import signal
 import sys
 from pathlib import Path
 from typing import NamedTuple
@@ -158,6 +159,54 @@ def point_of_use(events, reader, deadline_ns, required):
             'accepted_age_us': distribution(age / 1000 for age in accepted)}
 
 
+def restart_audit(manifest, launches, sent, first_recovery):
+    """Use supervisor-observed times; the kernel exit instant is not directly known."""
+    mode = manifest.get('restart_mode', 'unspecified')
+    audit = {'mode': mode, 'phase1_exit_cause': None, 'phase1_exit_code': None,
+             'signal_to_fast_ms': None, 'exit_observed_to_spawn_ms': None,
+             'exit_observed_to_fast_ms': None}
+    if mode == 'unspecified':  # Compatibility with traces from before fault-injection support.
+        return audit
+    if manifest['scenario'] == 'pressure':
+        if mode != 'none':
+            raise ValueError('pressure cannot contain an injected restart')
+        return audit
+    if mode not in ('clean', 'kill'):
+        raise ValueError('smoke needs a recognized restart mode')
+    phase1 = manifest.get('phase1', {})
+    lifetime = manifest.get('lifetime', {})
+    old = lifetime.get('provider', {})
+    new = lifetime.get('provider_restart', {})
+    if not old or not new or not {'provider', 'provider_restart'}.issubset(launches):
+        raise ValueError('missing process evidence for provider restart')
+    expected = -int(signal.SIGKILL) if mode == 'kill' else 0
+    cause = 'controlled_sigkill' if mode == 'kill' else 'clean_exit'
+    start, pid = launches['provider']
+    spawn, _ = launches['provider_restart']
+    if (pid != phase1.get('pid') or old.get('exit_code') != expected or
+            old.get('expected_exit_code') != expected or phase1.get('exit_cause') != cause or
+            new.get('exit_code') != 0):
+        raise ValueError('provider exit does not match the planned restart')
+    first = first_ns(sent, 'stationary')
+    last = max((e.at_ns for e in sent if e.scenario == 'freeze'), default=None)
+    exited = old.get('exit_observed_ns')
+    times = [start, first, last]
+    if mode == 'kill':
+        if phase1.get('signal_sent') != 'SIGKILL':
+            raise ValueError('missing controlled SIGKILL')
+        times.extend([phase1.get('ready_at_ns'), phase1.get('signal_at_ns')])
+        audit['signal_to_fast_ms'] = interval_ms(first_recovery, phase1.get('signal_at_ns'))
+    elif any(phase1.get(k) is not None for k in ('signal_sent', 'signal_at_ns', 'ready_at_ns')):
+        raise ValueError('clean restart must not include a kill signal')
+    times.extend([exited, spawn, first_ns(sent, 'restart')])
+    if not all(isinstance(t, int) and t >= 0 for t in times) or times != sorted(times):
+        raise ValueError('provider restart timestamps missing or inconsistent')
+    audit.update(phase1_exit_cause=cause, phase1_exit_code=expected,
+                 exit_observed_to_spawn_ms=interval_ms(spawn, exited),
+                 exit_observed_to_fast_ms=interval_ms(first_recovery, exited))
+    return audit
+
+
 def summarize(folder, deadline_ns):
     events = load_trace(folder)
     verify_source(events['send'])
@@ -206,12 +255,15 @@ def summarize(folder, deadline_ns):
     if alarm and alarm[2:5] != cached[2:5]:
         raise ValueError('freeze alarm identifies a different sample')
     alarm_ns = alarm.at_ns if alarm else None
-    boot_ns = None
+    launched = {}
     launches = folder / 'processes.csv'
     if launches.is_file():
         with launches.open(encoding='utf-8', newline='') as stream:
-            boot_ns = next((int(r['at_ns']) for r in csv.DictReader(stream)
-                            if r['role'] == 'provider_restart'), None)
+            for r in csv.DictReader(stream):
+                if r['role'] in launched or int(r['pid']) <= 0:
+                    raise ValueError('duplicate launch or invalid PID')
+                launched[r['role']] = (int(r['at_ns']), int(r['pid']))
+    boot_ns = launched.get('provider_restart', (None, None))[0]
     restart_fast = first_ns(events['fast'], 'restart')
     result = {
         'trace_sha256': signature(sent), 'deadline_ms': deadline_ns / 1e6,
@@ -235,6 +287,8 @@ def summarize(folder, deadline_ns):
                     'forward_to_fast_gap': len(forwarded) - len(events['fast']),
                     'forward_to_slow_gap': len(forwarded) - len(events['slow'])},
         'freeze': {'alerts_in_window': len(alerts),
+                   'replays_received_after_alert': sum(e.scenario == 'freeze' and e.at_ns > alarm_ns
+                                                       for e in received) if alarm else None,
                    'first_replay_to_alert_ms': interval_ms(alarm_ns, freeze),
                    'last_capture_to_alert_ms': interval_ms(alarm_ns, cached.captured_ns if cached else None),
                    'over_deadline_ms': interval_ms(alarm_ns, cached.captured_ns + deadline_ns if cached else None)},
@@ -250,6 +304,7 @@ def summarize(folder, deadline_ns):
         if not manifest.get('complete') or manifest.get('deadline_ms') != deadline_ns / 1e6:
             raise ValueError(f'{folder}: incomplete run or deadline differs from manifest')
         result['manifest'] = manifest
+    result['restart'].update(restart_audit(manifest, launched, sent, restart_fast))
     result['use'] = {reader: point_of_use(events, reader, deadline_ns, 'use_guard' in manifest)
                      for reader in ('fast', 'slow')}
     stats = folder / 'resources.csv'
@@ -347,20 +402,26 @@ def check(result, mode, baseline=False, axis='gateway'):
             errors.append('late sample was not rejected as an older epoch')
         if result['freeze']['alerts_in_window'] != 1:
             errors.append('expected one freeze alert before the restart')
+        elif not result['freeze']['replays_received_after_alert']:
+            errors.append('freeze alert not proven while replay traffic was still arriving')
         margin = result['freeze']['over_deadline_ms']
         if margin is not None and margin < 0:
             errors.append('premature freeze alert')
     return errors
 
 
-def compare(candidate, baseline, deadline, workload=None, axis='gateway'):
+def compare(candidate, baseline, deadline, workload=None, axis='gateway', restart=None):
     if axis == 'consumer' and workload != 'pressure':
         raise ValueError('consumer axis requires a pressure workload')
-    result = {'schema': 2, 'axis': axis, 'runs': {}, 'errors': []}
+    if restart is not None and workload != 'smoke':
+        raise ValueError('an expected restart mode requires --check smoke')
+    result = {'schema': 3, 'axis': axis, 'runs': {}, 'errors': []}
     for role, folder in [('candidate', candidate), ('baseline', baseline)]:
         if folder is None:
             continue
         run = result['runs'][role] = summarize(folder, deadline)
+        if restart is not None and run['restart']['mode'] != restart:
+            result['errors'].append(f'{role}: expected a {restart} restart')
         if workload:
             result['errors'].extend(f'{role}: {e}' for e in check(run, workload, role == 'baseline', axis))
     if baseline:
@@ -373,7 +434,8 @@ def compare(candidate, baseline, deadline, workload=None, axis='gateway'):
             result['errors'].append('one arm is missing a manifest')
         elif all(manifests):
             controls = ('requested_hz', 'slow_ms', 'pressure_count', 'deadline_ms', 'scenario',
-                        'sha256', 'domain_id', 'rmw_requested', 'extra_settle_s')
+                        'sha256', 'domain_id', 'rmw_requested', 'extra_settle_s', 'restart_mode',
+                        'expected_fix_readers')
             for key in controls + (('use_guard',) if axis == 'gateway' else ('mode',)):
                 if manifests[0].get(key) != manifests[1].get(key):
                     result['errors'].append(f'workload mismatch: {key}')
@@ -386,6 +448,7 @@ def main():
     parser.add_argument('--baseline', type=Path)
     parser.add_argument('--deadline-ms', required=True, type=float)
     parser.add_argument('--check', choices=('smoke', 'pressure'))
+    parser.add_argument('--restart', choices=('clean', 'kill'), help='require a specific smoke restart')
     parser.add_argument('--axis', choices=('gateway', 'consumer'), default='gateway')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
@@ -393,7 +456,7 @@ def main():
         parser.error('deadline-ms must be in (0, 86400000]')
     deadline = int(args.deadline_ms * 1e6)
     try:
-        result = compare(args.candidate, args.baseline, deadline, args.check, args.axis)
+        result = compare(args.candidate, args.baseline, deadline, args.check, args.axis, args.restart)
     except (OSError, KeyError, ValueError, csv.Error) as exc:
         parser.error(str(exc))
     payload = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
