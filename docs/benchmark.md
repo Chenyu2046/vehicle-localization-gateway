@@ -62,3 +62,5 @@ python3 tools/audit_batch.py evidence/kill
 7. **资源开销。** `manifest.lifetime` 来自 Linux 子进程退出统计。CPU 以单核为 100%，包含启动、等待与收尾；RSS 为该进程峰值。若容器允许读取自身进程的 `/proc`，另有定期采样，不可将缺失的采样解释为零消耗。
 
 在完整的一次 Docker 验收被保存后，运行 `python3 tools/audit_suite.py evidence`，可从原始行重算五个实验、核对 DDS 新读者与健康状态的观测顺序，并核对实际 cgroup 上限与二进制摘要，不会再启动网关。不要把不同构建或不同主机上的结果拼成一份完整验收。
+
+需要验证标准 SOME/IP 网络接入时，可单独运行 `bash deploy/verify-network.sh evidence-wire`。它创建隔离的 IPv6 内部 bridge，用带回执的 UDP SD/TCP 实际跑过生产网关和快端，不对公网发布端口。默认压测仍用本地路由；双容器的 87 条对照不用于压力分位数。

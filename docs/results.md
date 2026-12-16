@@ -54,3 +54,11 @@ Dot 云端另用亲和性把应用和脚本限定在 **2 个逻辑 CPU**，3 对
 网关全生命周期平均 CPU 约 11.08% 单核，峰值 RSS 25.29 MiB。本段是单臂耐久性检查，不提供置信区间或最大吞吐结论；2 个逻辑 CPU 的亲和性也不同于在整机内存受限为 4 GiB 的独立 VM 上运行。
 
 [GitHub Actions 49739557425](https://github.com/Chenyu2046/vehicle-localization-gateway/actions/runs/49739557425) 对 V4 干净构建并真实运行了部署流程。运行器自己的日志确认 cgroup 为 2 CPU 配额和 4 GiB 内存，随后通过正常重启、强杀、DDS 健康状态、压力、使用点与慢端队列深度各项验证，并保存原始记录。这个上限约束的是容器里的运行，不是构建宿主的总资源。
+
+## 标准 SOME/IP 网络路径与 ROS 2 完整对照
+
+常规部署默认使用 vSomeIP 的本地路由。为单独验证标准网络路径，另做了一个可选的双容器验收：同一台托管 Linux 的内部 IPv6 bridge，两端各自运行 vSomeIP router；网关端没有静态服务地址，使用 UDP SOME/IP-SD 找到另一容器，再通过可靠 TCP 验证实际通知和探针回执。网关和读取端运行的是**同一份实际工程二进制**，其中 DDS 仍在接收容器内走 Fast DDS SHM；远端用独立测试发送器，不对外暴露端口。
+
+[GitHub Actions 49741640452](https://github.com/Chenyu2046/vehicle-localization-gateway/actions/runs/49741640452) 实际通过了这条链：两臂各接入 87/87 条，门控版的快端采纳 60/60 条新样本、0/27 条回放。两代发送进程分别得到了远端可靠探针回执。这个结果验证的是同一托管主机上两个容器的网络路径，不代表跨物理主机的 SLA、真实 ECU 或量产兼容。
+
+复跑：先构建 `docker build -f deploy/Dockerfile -t vlg:local .`，然后运行 `bash deploy/verify-network.sh evidence-wire`。该验收需要支持 IPv6 内部 bridge 的 Linux Docker。它没有取代默认的单机压测，两类结果不合并计算。
