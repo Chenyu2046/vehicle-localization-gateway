@@ -28,3 +28,6 @@ run tools/benchmark.py --scenario pressure --axis consumer --rate 50 --count 80 
     --repeats "$repeats" --out /evidence/consumer
 run tools/benchmark.py --scenario pressure --axis slow-depth --rate 1000 --count 3000 --slow-ms 25 \
     --repeats "$repeats" --out /evidence/slow-depth
+# Rebuild the verdict from the actual raw rows and resource preflight.
+run tools/audit_suite.py /evidence > "$out/audit-suite.json"
+echo "PASS: independent audit rechecked all five batches, cgroup limits and DDS health"
