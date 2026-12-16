@@ -335,6 +335,11 @@ def check(result, mode, baseline=False, axis='gateway'):
     gateway = result['gateway']
     manifest = result.get('manifest')
     if manifest:
+        if 'slow_depth' in manifest:
+            depth = manifest['slow_depth']
+            if (not isinstance(depth, int) or not 1 <= depth <= 16 or
+                    manifest.get('observed_depths') != {'fast': 16, 'slow': depth}):
+                errors.append('DDS reader depths do not match the requested settings')
         if manifest['scenario'] != mode:
             errors.append('wrong workload for this check')
         if manifest['mode'] != ('passthrough' if baseline and axis == 'gateway' else 'gate'):
@@ -374,8 +379,14 @@ def check(result, mode, baseline=False, axis='gateway'):
                 errors.append('no fresh sample used by fast reader')
             if baseline and not use['slow']['accepted_past_deadline']:
                 errors.append('late-use control did not reproduce a late acceptance')
-            if not baseline and (not use['slow']['expired'] or use['slow']['accepted']):
+            if not baseline and (not use['slow']['expired'] or use['slow']['expired'] != use['slow']['n']):
                 errors.append('slow guarded reader must expire all intentionally delayed callbacks')
+        if axis == 'slow-depth':
+            expected_depth = 16 if baseline else 1
+            if not manifest or manifest.get('slow_depth') != expected_depth:
+                errors.append(f'expected slow reader KeepLast({expected_depth})')
+            if not manifest or manifest.get('use_guard') != 'on':
+                errors.append('slow-depth control requires the use guard on both arms')
         return errors
     for scenario in ('stationary', 'freeze', 'restart', 'late_old'):
         row = scenarios.get(scenario)
@@ -411,11 +422,11 @@ def check(result, mode, baseline=False, axis='gateway'):
 
 
 def compare(candidate, baseline, deadline, workload=None, axis='gateway', restart=None):
-    if axis == 'consumer' and workload != 'pressure':
-        raise ValueError('consumer axis requires a pressure workload')
+    if axis in ('consumer', 'slow-depth') and workload != 'pressure':
+        raise ValueError(f'{axis} axis requires a pressure workload')
     if restart is not None and workload != 'smoke':
         raise ValueError('an expected restart mode requires --check smoke')
-    result = {'schema': 3, 'axis': axis, 'runs': {}, 'errors': []}
+    result = {'schema': 4, 'axis': axis, 'runs': {}, 'errors': []}
     for role, folder in [('candidate', candidate), ('baseline', baseline)]:
         if folder is None:
             continue
@@ -436,7 +447,9 @@ def compare(candidate, baseline, deadline, workload=None, axis='gateway', restar
             controls = ('requested_hz', 'slow_ms', 'pressure_count', 'deadline_ms', 'scenario',
                         'sha256', 'domain_id', 'rmw_requested', 'extra_settle_s', 'restart_mode',
                         'expected_fix_readers')
-            for key in controls + (('use_guard',) if axis == 'gateway' else ('mode',)):
+            treatment = {'gateway': 'mode', 'consumer': 'use_guard', 'slow-depth': 'slow_depth'}[axis]
+            controls += tuple(k for k in ('mode', 'use_guard', 'slow_depth') if k != treatment)
+            for key in controls:
                 if manifests[0].get(key) != manifests[1].get(key):
                     result['errors'].append(f'workload mismatch: {key}')
     return result
@@ -449,7 +462,7 @@ def main():
     parser.add_argument('--deadline-ms', required=True, type=float)
     parser.add_argument('--check', choices=('smoke', 'pressure'))
     parser.add_argument('--restart', choices=('clean', 'kill'), help='require a specific smoke restart')
-    parser.add_argument('--axis', choices=('gateway', 'consumer'), default='gateway')
+    parser.add_argument('--axis', choices=('gateway', 'consumer', 'slow-depth'), default='gateway')
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
     if not math.isfinite(args.deadline_ms) or not 0 < args.deadline_ms <= 86_400_000:

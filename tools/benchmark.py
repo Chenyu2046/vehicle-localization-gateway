@@ -25,7 +25,7 @@ COMMON = (
     'manifest.lifetime.gateway.mean_cpu_pct_one_core', 'manifest.lifetime.gateway.peak_rss_mib',
 ) + tuple(f'use.{reader}.{field}' for reader in ('fast', 'slow')
           for field in ('n', 'accepted', 'expired', 'past_deadline', 'accepted_past_deadline',
-                        'age_us.p95', 'age_us.p99', 'accepted_age_us.p99'))
+                        'age_us.p95', 'age_us.p99', 'accepted_age_us.p95', 'accepted_age_us.p99'))
 SMOKE = (
     'freeze.alerts_in_window', 'freeze.last_capture_to_alert_ms', 'freeze.over_deadline_ms',
     'freeze.replays_received_after_alert', 'restart.signal_to_fast_ms',
@@ -55,7 +55,8 @@ def metrics(runs, scenario):
 
 
 def arm_order(index, axis):
-    arms = ('passthrough', 'gate') if axis == 'gateway' else ('guard-off', 'guard-on')
+    arms = {'gateway': ('passthrough', 'gate'), 'consumer': ('guard-off', 'guard-on'),
+            'slow-depth': ('depth-16', 'depth-1')}[axis]
     return arms if index % 2 == 0 else arms[::-1]
 
 
@@ -67,7 +68,7 @@ def benchmark(args):
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     restart = args.restart if args.scenario == 'smoke' else None
-    summary = {'schema': 3, 'scenario': args.scenario, 'axis': args.axis, 'requested_pairs': args.repeats,
+    summary = {'schema': 4, 'scenario': args.scenario, 'axis': args.axis, 'requested_pairs': args.repeats,
                'restart_mode': restart or 'none',
                'complete': False, 'pairs': [], 'errors': []}
     traces = set()
@@ -83,9 +84,10 @@ def benchmark(args):
             for arm in order:
                 print(f'{pair.name} {arm}: {args.scenario}', flush=True)
                 mode = arm if args.axis == 'gateway' else 'gate'
-                guard = args.use_guard if args.axis == 'gateway' else arm.split('-')[1]
+                guard = arm.split('-')[1] if args.axis == 'consumer' else args.use_guard
+                depth = int(arm.split('-')[1]) if args.axis == 'slow-depth' else args.slow_depth
                 run.run(argparse.Namespace(**{**vars(args), 'out': pair / arm,
-                                               'mode': mode, 'use_guard': guard}))
+                                               'mode': mode, 'use_guard': guard, 'slow_depth': depth}))
             baseline, candidate = arm_order(0, args.axis)
             checked = report.compare(pair / candidate, pair / baseline,
                                      args.deadline_ms * 1_000_000, args.scenario, args.axis, restart)

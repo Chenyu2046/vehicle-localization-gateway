@@ -18,7 +18,8 @@ int main(int argc, char** argv) try {
     rclcpp::init(argc,argv,rclcpp::InitOptions{},rclcpp::SignalHandlerOptions::None);
     signals();
     auto node=std::make_shared<rclcpp::Node>("vlg_listener_"+name);
-    auto qos=rclcpp::QoS(16).best_effort().durability_volatile();
+    const auto depth = name=="slow" ? amount("VLG_DDS_DEPTH","16",1,16) : 16;
+    auto qos=rclcpp::QoS(depth).best_effort().durability_volatile();
     auto subscription=node->create_subscription<std_msgs::msg::String>("vlg/fix",qos,
         [&](const std_msgs::msg::String::ConstSharedPtr msg) {
             const auto result=decode(msg->data);
@@ -30,6 +31,7 @@ int main(int argc, char** argv) try {
             const auto decision=guard_enabled ? use_gate.observe(result->sample,now) : Decision::accepted;
             log(use_kind.c_str(),*result,to_string(decision),now);
         });
+    std::cerr << "VLG_DDS_DEPTH=" << subscription->get_actual_qos().get_rmw_qos_profile().depth << '\n';
     std::cerr << "VLG_LISTENER_STARTED" << std::endl;
     rclcpp::executors::SingleThreadedExecutor executor;
     executor.add_node(node);

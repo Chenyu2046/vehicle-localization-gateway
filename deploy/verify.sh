@@ -12,11 +12,12 @@ fi
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd)
 run() {
-    docker run --rm --init --network none --shm-size 256m \
+    docker run --rm --init --network none --shm-size 256m --cpus 2 --memory 4g \
         --cap-drop ALL --security-opt no-new-privileges \
         --user "$(id -u):$(id -g)" --mount "type=bind,source=$out,target=/evidence" \
         "$image" python3 "$@"
 }
+run tools/check_limits.py --out /evidence/runtime-limits.json
 run tools/benchmark.py --scenario smoke --repeats "$repeats" --out /evidence/smoke
 run tools/benchmark.py --scenario smoke --restart kill --repeats "$repeats" --out /evidence/kill
 run tools/health_smoke.py --out /evidence/health
@@ -24,3 +25,5 @@ run tools/benchmark.py --scenario pressure --rate 1000 --count 3000 --slow-ms 25
     --repeats "$repeats" --out /evidence/pressure
 run tools/benchmark.py --scenario pressure --axis consumer --rate 50 --count 80 --slow-ms 225 \
     --repeats "$repeats" --out /evidence/consumer
+run tools/benchmark.py --scenario pressure --axis slow-depth --rate 1000 --count 3000 --slow-ms 25 \
+    --repeats "$repeats" --out /evidence/slow-depth

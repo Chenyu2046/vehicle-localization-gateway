@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools import benchmark, report  # noqa: E402
+from tools import audit_batch, benchmark, report  # noqa: E402
 
 
 STUB = '''#!/usr/bin/env python3
@@ -57,6 +57,11 @@ for i in range(4):
         emit("send", 0, "fresh")
 if name != "vlg_provider":
     ready = "VLG_GATEWAY_STARTED" if name == "vlg_gateway" else "VLG_LISTENER_STARTED"
+    if name == "vlg_listener":
+        if os.environ["VLG_LISTENER"] == "fast" and "VLG_DDS_DEPTH" in os.environ:
+            sys.exit(23)
+        depth = "16" if os.getenv("VLG_TEST_IGNORE_DEPTH") else os.getenv("VLG_DDS_DEPTH", "16")
+        print("VLG_DDS_DEPTH=" + depth, file=sys.stderr, flush=True)
     print(ready, file=sys.stderr, flush=True)
     if name == "vlg_gateway":
         print("VLG_DDS_MATCHED", file=sys.stderr, flush=True)
@@ -83,7 +88,7 @@ class Launcher(unittest.TestCase):
         self.args = argparse.Namespace(
             out=base / 'stub-runs', bin_dir=base, config=cfg, domain=78, repeats=2,
             scenario='pressure', deadline_ms=200, rate=1000, count=4, slow_ms=0, discovery_s=0,
-            axis='gateway', use_guard='on', restart='clean')
+            axis='gateway', use_guard='on', restart='clean', slow_depth=16)
         output = redirect_stdout(io.StringIO())
         output.__enter__()
         self.addCleanup(output.__exit__, None, None, None)
@@ -161,6 +166,60 @@ class Launcher(unittest.TestCase):
         for role, record in m['lifetime'].items():
             self.assertEqual(record['exit_code'], -9 if role == 'provider' else 0)
             self.assertEqual(record['exit_code'], record['expected_exit_code'])
+
+    def test_only_slow_reader_depth_varies(self):
+        self.args.axis = 'slow-depth'
+        self.args.repeats = 1
+        with patch.dict(os.environ, {'VLG_DDS_DEPTH': '7'}):
+            result = benchmark.benchmark(self.args)
+        self.assertEqual(result['pairs'][0]['order'], ('depth-16', 'depth-1'))
+        for name in ('baseline', 'candidate'):
+            m = result['metrics'][name]
+            self.assertEqual(m['use.slow.accepted_age_us.p95']['n'], 1)
+            self.assertEqual(m['use.fast.accepted_age_us.p99']['n'], 1)
+        pair = self.args.out / 'pair-1'
+        for arm, depth in [('depth-16', 16), ('depth-1', 1)]:
+            manifest = json.loads((pair / arm / 'manifest.json').read_text())
+            self.assertEqual(manifest['observed_depths'], {'fast': 16, 'slow': depth})
+            self.assertEqual((manifest['mode'], manifest['use_guard']), ('gate', 'on'))
+        manifest['observed_depths']['fast'] = 1
+        (pair / 'depth-1/manifest.json').write_text(json.dumps(manifest))
+        s = report.compare(pair / 'depth-1', pair / 'depth-16', 200000000, 'pressure', 'slow-depth')
+        self.assertIn('candidate: DDS reader depths do not match the requested settings', s['errors'])
+
+    def test_offline_auditor_rebuilds_counts_and_rejects_modified_summary_or_depth_log(self):
+        self.args.axis = 'slow-depth'
+        self.args.repeats = 1
+        benchmark.benchmark(self.args)
+        result = audit_batch.audit(self.args.out)
+        self.assertEqual(result['verified_pairs'], 1)
+        self.assertEqual(result['totals']['candidate']['use.slow.accepted'], 4)
+        split = result['use_windows']['candidate']
+        self.assertEqual(split['slow.during_send']['accepted'], 3)
+        self.assertEqual(split['slow.after_last_send']['accepted'], 1)
+        self.assertEqual(len(result['evidence_sha256']), 64)
+        path = self.args.out / 'summary.json'
+        original = path.read_text()
+        altered = json.loads(original)
+        altered['metrics']['baseline']['counts.slow']['median'] = 400
+        path.write_text(json.dumps(altered))
+        with self.assertRaisesRegex(ValueError, 'statistics'):
+            audit_batch.audit(self.args.out)
+        path.write_text(original)
+        log = self.args.out / 'pair-1/depth-1/slow.log'
+        log.write_text('VLG_DDS_DEPTH=16\n')
+        with self.assertRaisesRegex(ValueError, 'depth evidence'):
+            audit_batch.audit(self.args.out)
+
+    def test_depth_must_be_confirmed_at_runtime(self):
+        self.args.slow_depth = 1
+        self.args.mode = 'gate'
+        with patch.dict(os.environ, {'VLG_TEST_IGNORE_DEPTH': '1'}):
+            with self.assertRaisesRegex(RuntimeError, 'DDS did not confirm'):
+                benchmark.run.run(self.args)
+        m = json.loads((self.args.out / 'manifest.json').read_text())
+        self.assertFalse(m['complete'])
+        self.assertNotIn('provider', m['lifetime'])
 
     def test_early_exit_and_truncation_cannot_be_counted_as_controlled_kill(self):
         self.args.mode = 'gate'

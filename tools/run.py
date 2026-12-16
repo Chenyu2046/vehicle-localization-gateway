@@ -97,6 +97,7 @@ def run(args):
     profile = profile.resolve(strict=True)
     env.update(FASTRTPS_DEFAULT_PROFILES_FILE=str(profile), RMW_IMPLEMENTATION='rmw_fastrtps_cpp')
     env.pop('ROS_LOCALHOST_ONLY', None)
+    env.pop('VLG_DDS_DEPTH', None)  # Only the slow reader may receive an override.
     try:
         load_avg = list(os.getloadavg())
     except OSError:
@@ -106,6 +107,7 @@ def run(args):
         'restart_mode': args.restart if args.scenario == 'smoke' else 'none',
         'use_guard': args.use_guard, 'dds_matched_before_provider': False,
         'expected_fix_readers': 2,
+        'slow_depth': args.slow_depth, 'observed_depths': {},
         'extra_settle_s': args.discovery_s,
         'requested_hz': args.rate, 'slow_ms': args.slow_ms,
         'pressure_count': args.count if args.scenario == 'pressure' else None,
@@ -161,10 +163,18 @@ def run(args):
         try:
             start('gateway', 'gateway')
             start('fast', 'listener', VLG_LISTENER='fast', VLG_SLOW_MS='0')
-            start('slow', 'listener', VLG_LISTENER='slow', VLG_SLOW_MS=str(args.slow_ms))
+            start('slow', 'listener', VLG_LISTENER='slow', VLG_SLOW_MS=str(args.slow_ms),
+                  VLG_DDS_DEPTH=str(args.slow_depth))
             for role, proc in children.items():
                 marker = b'VLG_GATEWAY_STARTED' if role == 'gateway' else b'VLG_LISTENER_STARTED'
                 wait_for(lambda: marker in proc.stderr.read_bytes(), 12, f'{role} startup timeout')
+                if role in ('fast', 'slow'):
+                    target = 16 if role == 'fast' else args.slow_depth
+                    markers = [line for line in proc.stderr.read_bytes().splitlines()
+                               if line.startswith(b'VLG_DDS_DEPTH=')]
+                    if markers != [f'VLG_DDS_DEPTH={target}'.encode()]:
+                        raise RuntimeError(f'{role}: DDS did not confirm KeepLast({target})')
+                    manifest['observed_depths'][role] = target
             wait_for(lambda: b'VLG_DDS_MATCHED' in children['gateway'].stderr.read_bytes(),
                      12, 'DDS timeout: gateway did not match both readers')
             manifest['dds_matched_before_provider'] = True
@@ -192,7 +202,7 @@ def run(args):
                 if phase == 'phase1':
                     audit['exit_cause'] = 'controlled_sigkill' if kill else 'clean_exit'
                     settle(0.35)
-            # Drain at most the configured 16 samples kept by a slow DDS reader.
+            # Identical drain budget across all depths; don't shorten a depth-1 arm.
             settle(0.3 + 16 * args.slow_ms / 1000)
             manifest['complete'] = True
         finally:
@@ -225,8 +235,8 @@ def parse_args(paired=False):
                    help='smoke only: clean phase1 exit or a controlled SIGKILL after the freeze')
     if paired:
         p.add_argument('--repeats', type=int, default=5, help='A/B pairs, alternating AB then BA')
-        p.add_argument('--axis', choices=('gateway', 'consumer'), default='gateway',
-                       help='vary gateway policy, or vary only the listener guard with a fixed gateway')
+        p.add_argument('--axis', choices=('gateway', 'consumer', 'slow-depth'), default='gateway',
+                       help='vary gateway policy, point-of-use guard, or slow reader depth (16 vs 1)')
     else:
         p.add_argument('--mode', choices=('gate', 'passthrough'), default='gate')
     p.add_argument('--deadline-ms', type=int, default=200)
@@ -235,6 +245,8 @@ def parse_args(paired=False):
     p.add_argument('--rate', type=int, help='target Hz (smoke: 50; pressure: 1000)')
     p.add_argument('--count', type=int, default=3000, help='pressure source sample count')
     p.add_argument('--slow-ms', type=int, default=25)
+    p.add_argument('--slow-depth', type=int,
+                   help='slow KeepLast depth, 1..16 (default 16); automatic for --axis slow-depth')
     p.add_argument('--domain', type=int, default=78)
     p.add_argument('--discovery-s', type=float, default=0,
                    help='extra settle delay after matching both readers (normally unnecessary)')
@@ -250,6 +262,13 @@ def parse_args(paired=False):
     if paired and args.axis == 'consumer' and (
             args.scenario != 'pressure' or args.slow_ms < args.deadline_ms or args.use_guard != 'on'):
         p.error('consumer axis requires pressure and slow-ms >= deadline-ms; guard varies automatically')
+    if paired and args.axis == 'slow-depth' and (
+            args.scenario != 'pressure' or args.slow_depth is not None or args.use_guard != 'on'):
+        p.error('slow-depth axis requires pressure with use guard on; omit --slow-depth')
+    if args.slow_depth is None:
+        args.slow_depth = 16
+    if not 1 <= args.slow_depth <= 16:
+        p.error('slow-depth must be 1..16')
     if not (1 <= args.rate <= 20_000 and 1 <= args.count <= 1_000_000 and
             0 < args.deadline_ms <= 10_000 and 0 <= args.slow_ms <= 5_000 and
             0 <= args.domain <= 101 and 0 <= args.discovery_s <= 30):
