@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
       - name: Compile the full stack and run C++ and analyzer tests
         run: docker build --build-arg JOBS=2 -f deploy/Dockerfile -t vlg:local .
-      - name: Verify freeze and restart, DDS health, pressure and delayed use
+      - name: Verify runtime limits, recovery, DDS health and load scenarios
         run: bash deploy/verify.sh evidence 1
       - name: Preserve run reports and synthetic event traces
         if: always()

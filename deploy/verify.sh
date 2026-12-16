@@ -21,6 +21,7 @@ run tools/check_limits.py --out /evidence/runtime-limits.json
 run tools/benchmark.py --scenario smoke --repeats "$repeats" --out /evidence/smoke
 run tools/benchmark.py --scenario smoke --restart kill --repeats "$repeats" --out /evidence/kill
 run tools/health_smoke.py --out /evidence/health
+run tools/health_late_join.py --out /evidence/health-late
 run tools/benchmark.py --scenario pressure --rate 1000 --count 3000 --slow-ms 25 \
     --repeats "$repeats" --out /evidence/pressure
 run tools/benchmark.py --scenario pressure --axis consumer --rate 50 --count 80 --slow-ms 225 \

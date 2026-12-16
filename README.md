@@ -29,6 +29,6 @@ ctest --test-dir build-core --output-on-failure
 
 ## 设计、边界与来源
 
-- [链路和验收定义](docs/architecture.md) · [样本时效策略](docs/freshness.md) · [云端实测结果](docs/results.md)
+- [链路和验收定义](docs/architecture.md) · [样本时效策略](docs/freshness.md) · [云端实测结果](docs/results.md) · [复跑和核验](docs/benchmark.md) · [春招面试口径](docs/interview.md)
 - 参考 [埼玉大学 Azumi Lab 的 ROS 2 / AUTOSAR AP 网桥](https://github.com/azu-lab/ROS2_AUTOSARAP_Bridge_Converter/tree/40231ce)，直接在构建中读取其 GNSS 部署定义。随附代码及许可证见 `transport/third_party/azu-lab`；其余 vSomeIP 依赖固定到 COVESA 3.5.11 的提交。我们没有复用其占位字符串作定位数据，也不宣称与其 CommonAPI 应用载荷互通。
 - 这是**模拟 GNSS、单机多进程**的验证台。当前 vSomeIP 路由是回环 TCP，DDS 压测用 Fast DDS 共享内存；不代表跨机器 SOME/IP SD、车规合规或完整 AUTOSAR AP。
