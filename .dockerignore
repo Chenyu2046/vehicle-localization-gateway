@@ -1,0 +1,17 @@
+**
+!CMakeLists.txt
+!LICENSE
+!include/
+!include/**
+!src/
+!src/**
+!transport/
+!transport/**
+!tools/
+!tools/**
+!tests/
+!tests/**
+!deploy/
+!deploy/fastdds-shm.xml
+**/__pycache__/
+**/*.pyc

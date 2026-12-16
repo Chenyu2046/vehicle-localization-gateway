@@ -1,0 +1,12 @@
+#pragma once
+
+// GNSS broadcast IDs from the pinned azu-lab deployment, not the
+// unrelated HelloWorld IDs left in its example server JSON.
+namespace vlg::detail {
+inline constexpr vsomeip::service_t service = @VLG_ServiceID@;
+inline constexpr vsomeip::instance_t instance = @VLG_InstanceID@;
+inline constexpr vsomeip::event_t event = @VLG_EventID@;
+inline constexpr vsomeip::eventgroup_t group = @VLG_EventGroups@;
+inline constexpr vsomeip::major_version_t major = 1;
+inline constexpr vsomeip::minor_version_t minor = 0;
+} // namespace vlg::detail

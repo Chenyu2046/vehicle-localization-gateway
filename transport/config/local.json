@@ -1,0 +1,68 @@
+{
+  "network": "vlg-local",
+  "unicast": "127.0.0.1",
+  "netmask": "255.0.0.0",
+  "logging": {
+    "level": "error",
+    "console": "false",
+    "file": {
+      "enable": "false"
+    },
+    "dlt": "false"
+  },
+  "applications": [
+    {
+      "name": "vlg-gateway",
+      "id": "0x4501",
+      "threads": "2",
+      "max_dispatchers": "0"
+    },
+    {
+      "name": "vlg-provider",
+      "id": "0x4502",
+      "threads": "2",
+      "max_dispatchers": "0"
+    }
+  ],
+  "services": [
+    {
+      "service": "100",
+      "instance": "50",
+      "events": [
+        {
+          "is_reliable": "true",
+          "event": "40000",
+          "is_field": "false"
+        }
+      ],
+      "eventgroups": [
+        {
+          "eventgroup": "10",
+          "events": [
+            "40000"
+          ]
+        }
+      ]
+    }
+  ],
+  "routing": {
+    "host": {
+      "name": "vlg-provider",
+      "unicast": "127.0.0.1",
+      "port": "31450"
+    },
+    "guests": {
+      "unicast": "127.0.0.1",
+      "ports": [
+        {
+          "first": "31452",
+          "last": "31550"
+        }
+      ]
+    }
+  },
+  "service-discovery": {
+    "enable": "false"
+  },
+  "device": "lo"
+}

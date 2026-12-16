@@ -1,7 +1,33 @@
 # Vehicle Localization Gateway
 
-A C++ testbed for forwarding simulated GNSS from SOME/IP to ROS 2/DDS, with an explicit check for stale source samples. This is an in-development software demonstration, not a production vehicle system or an AUTOSAR Adaptive implementation.
+用 C++ 把模拟 GNSS 从 COVESA vSomeIP 转到 ROS 2 Humble / DDS。目标不是多接一种协议，而是验证：当上游还在发缓存时，下游能否识别早已停止更新的定位样本。
 
-Planned validation compares direct forwarding with a freshness policy on the same trace: unchanged coordinates with fresh samples, a frozen source that replays its last sample, a provider restart, and a slow subscriber. Results will be published only after reproducible runs.
+- 提供纯透传和带时效判断两种模式，用同一输入场景逐项对照。
+- 同坐标的新样本正常通过；冻结缓存重复、旧代次迟到被计数并拦截。发送端退出并以新代次重启时，网关接受新序号。
+- 网关只保留一条待发送样本，并用快、慢两个订阅进程观测背压与下游丢弃。
+- CSV 保存原始事件；JSON 汇总测量结果及测试覆盖缺口。分析器不把收不到样本当作策略拦截，也不把缺失数据当零。
 
-Reference design: [Azumi Lab, Saitama University: ROS 2 / AUTOSAR AP Bridge Converter](https://github.com/azu-lab/ROS2_AUTOSARAP_Bridge_Converter/tree/40231ce), Apache-2.0. The reference authors and applicable third-party notices will be retained wherever their code is reused.
+## 本地复跑
+
+在 Linux x86-64 Docker 环境，从仓库根目录运行：
+
+```sh
+docker build -f deploy/Dockerfile --build-arg JOBS=2 -t vlg:local .
+bash deploy/verify.sh evidence 5
+```
+
+Docker 构建执行 C++/Python 测试，脚本运行成对的故障与压力场景。输出目录须是新目录。运行不发布公网端口；容器仅使用内部回环及 DDS 共享内存。查看 `evidence` 中的 `summary.json`、每轮 `report.json`、CSV 和日志。
+
+只验证纯 C++ 策略和报文编码：
+
+```sh
+cmake -S . -B build-core -DVLG_FULL_STACK=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-core -j2
+ctest --test-dir build-core --output-on-failure
+```
+
+## 设计、边界与来源
+
+- [链路和验收定义](docs/architecture.md) · [样本时效策略](docs/freshness.md)
+- 参考 [埼玉大学 Azumi Lab 的 ROS 2 / AUTOSAR AP 网桥](https://github.com/azu-lab/ROS2_AUTOSARAP_Bridge_Converter/tree/40231ce)，直接在构建中读取其 GNSS 部署定义。随附代码及许可证见 `transport/third_party/azu-lab`；其余 vSomeIP 依赖固定到 COVESA 3.5.11 的提交。我们没有复用其占位字符串作定位数据，也不宣称与其 CommonAPI 应用载荷互通。
+- 这是**模拟 GNSS、单机多进程**的验证台。当前 vSomeIP 路由是回环 TCP，DDS 压测用 Fast DDS 共享内存；不代表跨机器 SOME/IP SD、车规合规或完整 AUTOSAR AP。

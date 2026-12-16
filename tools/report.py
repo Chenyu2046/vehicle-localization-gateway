@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Audit VLG single-host traces. Wall time and network timing are not interchangeable."""
+import argparse
+import collections
+import csv
+import hashlib
+import json
+import math
+import sys
+from pathlib import Path
+from typing import NamedTuple
+
+FIELDS = ['kind', 'at_ns', 'epoch', 'sequence', 'captured_ns', 'decision', 'scenario']
+KINDS = ('send', 'receive', 'forward', 'replace', 'drop', 'alert', 'fast', 'slow')
+TRUTH = {'stationary': 'fresh', 'freeze': 'stale', 'restart': 'fresh',
+         'late_old': 'stale', 'pressure': 'fresh'}
+DECISIONS = {'accepted', 'duplicate', 'older_epoch', 'out_of_order', 'expired', 'invalid'}
+
+
+class Event(NamedTuple):
+    kind: str
+    at_ns: int
+    epoch: int
+    sequence: int
+    captured_ns: int
+    decision: str
+    scenario: str
+
+    def key(self):
+        # Repeated frozen packets share a sample. Use multiplicities, not set membership.
+        return self.scenario, self.epoch, self.sequence, self.captured_ns
+
+
+def parse_file(path):
+    with path.open(encoding='utf-8', newline='') as stream:
+        rows = csv.reader(stream, strict=True)
+        if next(rows, None) != FIELDS:
+            raise ValueError(f'{path.name}: expected {",".join(FIELDS)}')
+        for line, r in enumerate(rows, 2):
+            where = f'{path.name}:{line}'
+            if len(r) != len(FIELDS) or r[0] not in KINDS or r[-1] not in TRUTH:
+                raise ValueError(f'{where}: invalid row or unknown kind/scenario')
+            e = Event(r[0], *(int(x) for x in r[1:5]), r[5], r[6])
+            if any(x < 0 or x > 2**64 - 1 for x in e[1:5]) or e.captured_ns > e.at_ns:
+                raise ValueError(f'{where}: bad timestamp or unsigned value')
+            if e.kind == 'send' and TRUTH[e.scenario] != e.decision:
+                raise ValueError(f'{where}: scenario conflicts with ground truth')
+            if e.kind == 'receive' and e.decision not in DECISIONS:
+                raise ValueError(f'{where}: unknown gateway decision: {e.decision}')
+            yield e
+
+
+def load_trace(folder):
+    events = {k: [] for k in KINDS}
+    for path in sorted(folder.glob('*.csv')):
+        if path.name not in ('resources.csv', 'processes.csv'):
+            for e in parse_file(path):
+                events[e.kind].append(e)
+    for values in events.values():
+        values.sort(key=lambda e: e.at_ns)
+    if not events['send'] or not events['receive']:
+        raise ValueError(f'{folder}: need nonempty send and receive traces')
+    return events
+
+
+def distribution(values):
+    # Exact nearest rank; return null instead of inventing a zero for empty populations.
+    v = sorted(values)
+    return {'n': len(v), **{f'p{p}': v[math.ceil(len(v) * p / 100) - 1] if v else None
+                            for p in (50, 95, 99)}, 'max': v[-1] if v else None}
+
+
+def rate(rows):
+    if len(rows) < 2:
+        return None
+    elapsed = rows[-1].at_ns - rows[0].at_ns
+    return (len(rows) - 1) * 1e9 / elapsed if elapsed else None
+
+
+def signature(sent):
+    # Ignore absolute run clocks. Keep source order, ground truth, and capture identity
+    # so re-stamping a frozen sample is distinguishable from replaying cached data.
+    digest = hashlib.sha256()
+    seen = {}
+    for e in sent:
+        capture_id = seen.setdefault(e.captured_ns, len(seen))
+        digest.update(f'{e.scenario},{e.decision},{e.epoch},{e.sequence},{capture_id}\n'.encode())
+    return digest.hexdigest()
+
+
+def tally(rows):
+    return collections.Counter(e.key() for e in rows)
+
+
+def first_ns(rows, scenario):
+    return next((e.at_ns for e in rows if e.scenario == scenario), None)
+
+
+def interval_ms(end, start):
+    return None if end is None or start is None else (end - start) / 1e6
+
+
+def verify_source(sent):
+    # Do not trust a stale/fresh label on its own. A freeze must reuse the last
+    # stationary sample bit-for-bit as far as the logged identity is concerned.
+    stationary = None
+    prior_fresh = None
+    restarted = False
+    for e in sent:
+        identity = (e.epoch, e.sequence, e.captured_ns)
+        if e.scenario == 'freeze':
+            if identity != stationary:
+                raise ValueError('frozen sample was re-stamped or has no stationary reference')
+        elif e.scenario == 'late_old':
+            if identity != stationary or prior_fresh is None or e.epoch >= prior_fresh[0]:
+                raise ValueError('late_old must replay a known sample from the previous epoch')
+        else:
+            if prior_fresh and (identity[:2] <= prior_fresh[:2] or identity[2] < prior_fresh[2]):
+                raise ValueError('fresh trace has reused or regressed source metadata')
+            if e.scenario == 'stationary':
+                if restarted:
+                    raise ValueError('stationary event after restart')
+                stationary = identity
+            if e.scenario == 'restart' and not restarted:
+                if stationary is None or e.epoch <= stationary[0] or e.sequence != 0:
+                    raise ValueError('restart must increase epoch and reset sequence')
+                restarted = True
+            prior_fresh = identity
+
+
+def summarize(folder, deadline_ns):
+    events = load_trace(folder)
+    verify_source(events['send'])
+    sent, received, forwarded = (events[k] for k in ('send', 'receive', 'forward'))
+    accepted = [e for e in received if e.decision == 'accepted']
+    sequenced = tally(accepted)
+    consumed = tally(forwarded) + tally(events['replace']) + tally(events['drop'])
+    if consumed - sequenced:
+        raise ValueError(f'{folder}: more slot outcomes than accepted samples')
+    # Don't accidentally credit drops in a transport layer to a sample policy.
+    for child, parent, name in [(received, sent, 'receive vs send'),
+                                (forwarded, accepted, 'forward vs accepted'),
+                                (events['fast'], forwarded, 'fast vs forward'),
+                                (events['slow'], forwarded, 'slow vs forward')]:
+        if tally(child) - tally(parent):
+            raise ValueError(f'{folder}: unmatched or excess observations: {name}')
+    scenarios = {}
+    for name, truth in TRUTH.items():
+        counts = {k: sum(e.scenario == name for e in events[k])
+                  for k in ('send', 'receive', 'forward', 'fast', 'slow')}
+        if not counts['send']:
+            continue
+        counts['truth'] = truth
+        counts['accepted'] = sum(e.scenario == name for e in accepted)
+        scenarios[name] = counts
+    stale = [e for e in received if TRUTH[e.scenario] == 'stale']
+    fresh = [e for e in received if TRUTH[e.scenario] == 'fresh']
+    pressure = {}
+    for kind in ('send', 'receive', 'forward', 'fast', 'slow'):
+        series = [e for e in events[kind] if e.scenario == 'pressure']
+        pressure[kind] = {'n': len(series), 'events_per_s': rate(series),
+                          'age_us': distribution((e.at_ns - e.captured_ns) / 1e3 for e in series)}
+    freeze = first_ns(sent, 'freeze')
+    restart = first_ns(sent, 'restart')
+    alerts = [e for e in events['alert'] if freeze is not None and e.at_ns >= freeze
+              and (restart is None or e.at_ns < restart)]
+    alarm = alerts[0] if alerts else None
+    cached = next((e for e in sent if e.scenario == 'freeze'), None)
+    alarm_ns = alarm.at_ns if alarm else None
+    boot_ns = None
+    launches = folder / 'processes.csv'
+    if launches.is_file():
+        with launches.open(encoding='utf-8', newline='') as stream:
+            boot_ns = next((int(r['at_ns']) for r in csv.DictReader(stream)
+                            if r['role'] == 'provider_restart'), None)
+    restart_fast = first_ns(events['fast'], 'restart')
+    result = {
+        'trace_sha256': signature(sent), 'deadline_ms': deadline_ns / 1e6,
+        'counts': {k: len(v) for k, v in events.items()},
+        'decisions': dict(sorted(collections.Counter(e.decision for e in received).items())),
+        'scenarios': scenarios,
+        'gateway': {'fresh_received': len(fresh), 'stale_received': len(stale),
+                    'fresh_rejected': sum(e.decision != 'accepted' for e in fresh),
+                    'stale_accepted': sum(e.decision == 'accepted' for e in stale),
+                    'input_gap': len(sent) - len(received),
+                    'accepted_not_published': len(accepted) - len(forwarded),
+                    'slot_replacements': len(events['replace']),
+                    'expired_in_queue': len(events['drop']),
+                    'unaccounted_slot_outcomes': sum((sequenced - consumed).values()),
+                    'forward_to_fast_gap': len(forwarded) - len(events['fast']),
+                    'forward_to_slow_gap': len(forwarded) - len(events['slow'])},
+        'freeze': {'alerts_in_window': len(alerts),
+                   'first_replay_to_alert_ms': interval_ms(alarm_ns, freeze),
+                   'last_capture_to_alert_ms': interval_ms(alarm_ns, cached.captured_ns if cached else None),
+                   'over_deadline_ms': interval_ms(alarm_ns, cached.captured_ns + deadline_ns if cached else None)},
+        'restart': {'process_spawn_to_fast_ms': interval_ms(restart_fast, boot_ns),
+                    'first_send_to_fast_ms': interval_ms(restart_fast, restart),
+                    'first_send_to_admission_ms': interval_ms(first_ns(accepted, 'restart'), restart)},
+        'pressure': pressure,
+    }
+    meta = folder / 'manifest.json'
+    if meta.is_file():
+        manifest = json.loads(meta.read_text(encoding='utf-8'))
+        if not manifest.get('complete') or manifest.get('deadline_ms') != deadline_ns / 1e6:
+            raise ValueError(f'{folder}: incomplete run or deadline differs from manifest')
+        result['manifest'] = manifest
+    stats = folder / 'resources.csv'
+    if stats.is_file():
+        by_role = collections.defaultdict(list)
+        with stats.open(encoding='utf-8', newline='') as stream:
+            for r in csv.DictReader(stream):
+                by_role[r['role']].append((int(r['at_ns']), int(r['cpu_ns']), int(r['rss_bytes'])))
+        resources = {}
+        for role, samples in by_role.items():
+            samples.sort()
+            elapsed = samples[-1][0] - samples[0][0]
+            cpu_diff = samples[-1][1] - samples[0][1]
+            if cpu_diff < 0:
+                raise ValueError(f'{folder}: CPU counter reset for {role}')
+            resources[role] = {
+                'samples': len(samples), 'window_s': elapsed / 1e9,
+                'mean_cpu_pct_one_core': 100 * cpu_diff / elapsed if elapsed > 0 else None,
+                'rss_mib': distribution(x[2] / 1048576 for x in samples),
+            }
+        result['resources'] = resources
+    return result
+
+
+def check(result, mode, baseline=False):
+    errors = []
+    scenarios = result['scenarios']
+    gateway = result['gateway']
+    manifest = result.get('manifest')
+    if manifest:
+        if manifest['scenario'] != mode:
+            errors.append('wrong workload for this check')
+        if manifest['mode'] != ('passthrough' if baseline else 'gate'):
+            errors.append('run manifest disagrees with assigned arm')
+        if mode == 'pressure' and result['pressure']['send']['n'] != manifest['pressure_count']:
+            errors.append('producer did not emit the requested count')
+        if mode == 'smoke':
+            expected = {'stationary': 30, 'freeze': 25, 'restart': 30, 'late_old': 2}
+            if {k: v['send'] for k, v in scenarios.items()} != expected:
+                errors.append('smoke source did not emit its full 87-event workload')
+            if result['restart']['process_spawn_to_fast_ms'] is None:
+                errors.append('missing provider restart or recovery evidence')
+    if gateway['unaccounted_slot_outcomes']:
+        errors.append('accepted sample without a publish, replacement, or expired-in-queue outcome')
+    if mode == 'pressure':
+        if set(scenarios) != {'pressure'}:
+            errors.append('mixed or missing pressure workload')
+        if any(result['pressure'][k]['n'] < 2 for k in ('send', 'receive', 'forward', 'fast', 'slow')):
+            errors.append('pressure path must reach both readers; need at least two events per stage')
+        return errors
+    for scenario in ('stationary', 'freeze', 'restart', 'late_old'):
+        row = scenarios.get(scenario)
+        if not row or row['receive'] < 1:
+            errors.append(f'missing {scenario} at gateway')
+        elif row['send'] != row['receive']:
+            errors.append(f'incomplete {scenario} ingress')
+        elif row['truth'] == 'fresh' and not row['fast']:
+            errors.append(f'fast listener received no {scenario} data')
+    if gateway['fresh_rejected']:
+        errors.append('fresh samples rejected')
+    if baseline:
+        if not gateway['stale_received'] or gateway['stale_accepted'] != gateway['stale_received']:
+            errors.append('passthrough did not admit all stale samples')
+        for name in ('freeze', 'late_old'):
+            if not scenarios.get(name, {}).get('fast'):
+                errors.append(f'passthrough: fast listener did not observe {name}')
+    else:
+        if gateway['stale_accepted']:
+            errors.append('stale samples admitted')
+        if result['decisions'].get('duplicate', 0) != scenarios.get('freeze', {}).get('receive', 0):
+            errors.append('freeze was not classified as duplicate')
+        if result['decisions'].get('older_epoch', 0) != scenarios.get('late_old', {}).get('receive', 0):
+            errors.append('late sample was not rejected as an older epoch')
+        if result['freeze']['alerts_in_window'] != 1:
+            errors.append('expected one freeze alert before the restart')
+        margin = result['freeze']['over_deadline_ms']
+        if margin is not None and margin < 0:
+            errors.append('premature freeze alert')
+    return errors
+
+
+def compare(candidate, baseline, deadline, workload=None):
+    result = {'schema': 1, 'runs': {}, 'errors': []}
+    for role, folder in [('candidate', candidate), ('baseline', baseline)]:
+        if folder is None:
+            continue
+        run = result['runs'][role] = summarize(folder, deadline)
+        if workload:
+            result['errors'].extend(f'{role}: {e}' for e in check(run, workload, role == 'baseline'))
+    if baseline:
+        names = {v['trace_sha256'] for v in result['runs'].values()}
+        result['same_logical_trace'] = len(names) == 1
+        if len(names) != 1:
+            result['errors'].append('send traces differ in order, labels, sample IDs or capture reuse')
+        manifests = [v.get('manifest') for v in result['runs'].values()]
+        if any(manifests) and not all(manifests):
+            result['errors'].append('one arm is missing a manifest')
+        elif all(manifests):
+            for key in ('requested_hz', 'slow_ms', 'pressure_count', 'deadline_ms',
+                        'scenario', 'sha256', 'domain_id', 'rmw_requested'):
+                if manifests[0].get(key) != manifests[1].get(key):
+                    result['errors'].append(f'workload mismatch: {key}')
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('candidate', type=Path)
+    parser.add_argument('--baseline', type=Path)
+    parser.add_argument('--deadline-ms', required=True, type=float)
+    parser.add_argument('--check', choices=('smoke', 'pressure'))
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args()
+    if not math.isfinite(args.deadline_ms) or not 0 < args.deadline_ms <= 86_400_000:
+        parser.error('deadline-ms must be in (0, 86400000]')
+    deadline = int(args.deadline_ms * 1e6)
+    try:
+        result = compare(args.candidate, args.baseline, deadline, args.check)
+    except (OSError, KeyError, ValueError, csv.Error) as exc:
+        parser.error(str(exc))
+    payload = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
+    if args.output:
+        args.output.write_text(payload, encoding='utf-8')
+    else:
+        sys.stdout.write(payload)
+    return 1 if result['errors'] else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
