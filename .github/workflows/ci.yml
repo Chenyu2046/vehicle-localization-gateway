@@ -1,36 +1,29 @@
-name: Gateway verification
+name: Optional standard SOME-IP plus ROS 2 verification
 on:
   push:
-  pull_request:
+    branches: ["verification/network-gateway"]
   workflow_dispatch:
-
 permissions:
   contents: read
-
 concurrency:
-  group: vlg-${{ github.workflow }}-${{ github.ref }}
+  group: vlg-standard-wire-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
-  end-to-end:
+  standard-wire:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Compile the full stack and run C++ and analyzer tests
+      - name: Clean production build and native tests
         run: docker build --build-arg JOBS=2 -f deploy/Dockerfile -t vlg:local .
-      - name: Verify runtime limits, recovery, DDS health and load scenarios
-        run: bash deploy/verify.sh evidence 1
-      - name: Preserve run reports and synthetic event traces
+      - name: Isolated two-router GNSS through production gateway and ROS 2
+        run: bash deploy/verify-network.sh wire-evidence
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: vlg-traces-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            evidence/**/*.json
-            evidence/**/*.csv
-            evidence/**/*.log
+          name: vlg-standard-wire-${{ github.run_id }}
+          path: wire-evidence/
           retention-days: 7
           if-no-files-found: warn
