@@ -37,6 +37,10 @@ bash deploy/verify-network.sh evidence-wire
 
 它会在同一主机创建两个隔离的 IPv6 容器，远端测试发送器通过服务发现和 TCP 把样本送到实际网关，再由实际 ROS 2 订阅者读取。不会开放公网端口，也不把这个试验计入本地路径的吞吐和时延报告。
 
+## 可选：机器人与工业标量遥测
+
+Linux 上可单独构建 `vlg_telemetry`，通过本机 UDP 接收多路带采样时间的标量，按流判断停更并输出 JSONL。仓库提供里程计速度、设备温度两路模拟验收；不需要 ROS 2 或 vSomeIP。见[运行方式、报文和适用边界](docs/telemetry.md)。
+
 ## 设计、边界与来源
 
 - [链路和验收定义](docs/architecture.md) · [样本时效策略](docs/freshness.md) · [云端实测结果](docs/results.md) · [复跑和核验](docs/benchmark.md) · [春招面试口径](docs/interview.md)

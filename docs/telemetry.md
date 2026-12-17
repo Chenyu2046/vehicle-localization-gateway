@@ -1,0 +1,27 @@
+# 同机多流遥测模式
+
+原有的模拟 GNSS → SOME/IP → ROS 2 路径仍独立构建和验证。新入口 `vlg_telemetry` 在同一台 Linux 上接收采集适配器发来的标量（例如 ROS 2 机器人的里程计速度、工业边缘节点的温度），给每一路独立配置时效，再输出 JSONL，供本机日志平台或适配器消费。两条应用路径复用同一份元数据时效规则，不复用 GNSS 经纬度格式。
+
+```sh
+cmake -S . -B build-core -DVLG_FULL_STACK=OFF -DCMAKE_BUILD_TYPE=Release
+cmake --build build-core -j2
+ctest --test-dir build-core --output-on-failure
+# 跑同机 UDP 的完整可复现正、反对照：
+python3 tests/check_telemetry_udp.py ./build-core/vlg_telemetry --out telemetry-smoke.jsonl
+```
+
+## 接口
+
+手动运行 `./build-core/vlg_telemetry 9900 odom_speed:500 oven_temp:2500`。仅绑定 IPv4 回环 `127.0.0.1`；端口 `0` 让系统分配端口，第一行 JSON 会报告实际值。必须预注册 1–32 路，且 TTL 为 1–10,000 ms。每条 UDP 数据报不超过 192 字节，不加换行，格式：
+
+```text
+VTL1 <stream> <epoch> <sequence> <captured_ns> <value>
+```
+
+`captured_ns` 必须是**实际采样时**记录的同主机 Linux 单调时钟（Python `time.monotonic_ns()`、仓库 C++ `vlg::mono_ns()`）；缓存重发沿用时间戳、启动代次和采样序号。一条流由一个可信采集者负责，启动代次必须严格递增，同代序号递增。两路可以同时使用相同序号和代次，不会互相干扰。数值需要有限，单位由适配器约定（例如 `odom_speed` 为 m/s、`oven_temp` 为 °C）。
+
+输出是每行一个 JSON 对象。采纳的样本为 `type: sample`；健康事件为 `type: health`，状态是 `waiting`、`valid` 或 `stale`；`type: reject` 记录拒收原因。即使完全收不到新包，也独立检查超时。同值的新样本正常通过，冻结重发不会延长有效期。先用拒收事件定位协议、代次、时间问题，再用健康事件判断一路是否断更。
+
+## 不保证什么
+
+这是同机适配接口，不是原生 MQTT/OPC UA/工业现场总线，也不读真车或实机机器人。没有跨主机时钟同步、身份认证、持久水位或 UDP 重传保证；多个不互信的租户不能共用这个入口。消费者应持续读 stdout；若把输出连接到不读的管道，进程可能被 I/O 背压拖住。C++ JSONL 字段 `at_ns` 是网关判断时刻，不是下游实际使用时刻。
