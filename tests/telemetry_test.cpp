@@ -15,6 +15,10 @@ int main() {
     CHECK(frame && frame->stream == "odom_speed" && frame->id.captured_ns == 40 && frame->value == 0);
     frame = decode_scalar("VTL1 oven_temp 73 11 50 -1.25e2");
     CHECK(frame && frame->id.epoch == 73 && frame->id.sequence == 11 && frame->value == -125);
+    frame = decode_scalar("  VTL1  oven_temp  73  11  50  +1.25e2  ");
+    CHECK(frame && frame->value == 125);
+    CHECK(!decode_scalar("VTL1 oven_temp 73 11 50 +-2"));
+    CHECK(!decode_scalar("VTL1 oven_temp 73 11 50 1e-9999"));
     CHECK(!decode_scalar("VTL1 robot-speed 1 0 10 0"));
     CHECK(!decode_scalar("VTL1 7track 1 0 10 0"));
     CHECK(!decode_scalar("VTL1 odom_speed 1 0 10 nan"));

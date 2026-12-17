@@ -1,12 +1,11 @@
 #pragma once
 
 #include <vlg/timeline.hpp>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
-#include <locale>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -41,18 +40,30 @@ inline std::optional<ScalarSample> decode_scalar(std::string_view bytes) {
     for (const unsigned char ch : bytes) {
         if (ch < 32 || ch > 126) return std::nullopt;
     }
-    std::istringstream input{std::string(bytes)};
-    input.imbue(std::locale::classic());
+    std::array<std::string_view, 6> parts;
+    for (auto& part : parts) {
+        const auto first = bytes.find_first_not_of(' ');
+        if (first == std::string_view::npos) return std::nullopt;
+        bytes.remove_prefix(first);
+        const auto end = bytes.find(' ');
+        part = bytes.substr(0, end);
+        bytes.remove_prefix(part.size());
+    }
     ScalarSample frame;
-    std::string version, epoch, seq, capture, value, extra;
-    if (!(input >> version >> frame.stream >> epoch >> seq >> capture >> value) ||
-        version != "VTL1" || !valid_stream(frame.stream) || (input >> extra) ||
-        !parse_u64(epoch, frame.id.epoch) || !parse_u64(seq, frame.id.sequence) ||
-        !parse_u64(capture, frame.id.captured_ns)) return std::nullopt;
-    std::istringstream number(value);
-    number.imbue(std::locale::classic());
-    if (!(number >> frame.value) || number.peek() != std::char_traits<char>::eof() ||
+    if (bytes.find_first_not_of(' ') != std::string_view::npos ||
+        parts[0] != "VTL1" || !valid_stream(parts[1]) ||
+        !parse_u64(parts[2], frame.id.epoch) || !parse_u64(parts[3], frame.id.sequence) ||
+        !parse_u64(parts[4], frame.id.captured_ns)) return std::nullopt;
+    auto value = parts[5];
+    // The v1 decimal reader also accepted an explicit leading plus.
+    if (!value.empty() && value.front() == '+') {
+        value.remove_prefix(1);
+        if (value.empty() || value.front() == '-') return std::nullopt;
+    }
+    const auto number = std::from_chars(value.data(), value.data() + value.size(), frame.value);
+    if (number.ec != std::errc{} || number.ptr != value.data() + value.size() ||
         !std::isfinite(frame.value)) return std::nullopt;
+    frame.stream = parts[1];
     return frame;
 }
 
