@@ -64,7 +64,7 @@ def ready(file, process):
     raise TimeoutError("gateway did not become ready")
 
 
-def run(binary, directory, rate, seconds, streams, child_cpu, observer_cpu, probe_hz):
+def run(binary, directory, rate, seconds, streams, child_cpu, observer_cpu, probe_hz, rx_kib):
     directory.mkdir(parents=True, exist_ok=False)
     stream_names = [f"sensor{i:02d}" for i in range(streams)]
     events = directory / "events.jsonl"
@@ -84,6 +84,7 @@ def run(binary, directory, rate, seconds, streams, child_cpu, observer_cpu, prob
             ["taskset", "-c", str(child_cpu), str(binary), "0",
              *(name + ":200" for name in stream_names)],
             stdout=raw if observer_cpu is None else subprocess.PIPE, stderr=err,
+            env={**os.environ, "VLG_TELEMETRY_RX_KIB": str(rx_kib)},
         )
         try:
             if observer_cpu is not None:
@@ -92,6 +93,8 @@ def run(binary, directory, rate, seconds, streams, child_cpu, observer_cpu, prob
                     stdin=process.stdout, stdout=raw, stderr=err)
                 process.stdout.close()
             port = ready(events, process)
+            with events.open() as fh:
+                effective_rx_bytes = json.loads(fh.readline()).get("udp_rx_buffer_bytes")
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tx:
                 tx.connect(("127.0.0.1", port))
                 # Pace at 1 ms boundaries; identical index/stream/value for both arms.
@@ -190,6 +193,7 @@ def run(binary, directory, rate, seconds, streams, child_cpu, observer_cpu, prob
         "gateway_cpu_ms_per_1000_offered": cpu_seconds * 1_000_000 / n,
         "gateway_peak_rss_kib": peak_rss,
         "linux_udp_socket_drops": socket_rx_drops,
+        "requested_socket_kib": rx_kib, "effective_socket_bytes": effective_rx_bytes,
     }
     (directory / "report.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
@@ -236,6 +240,8 @@ def median_summary(results):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--baseline", type=Path)
+    p.add_argument("--baseline-rx-kib", type=int, default=0)
+    p.add_argument("--candidate-rx-kib", type=int, default=0)
     p.add_argument("--candidate", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--rates", nargs="+", type=int, default=[1000, 5000, 15000])
@@ -253,6 +259,8 @@ def main():
             and 0 <= args.first_stream_hz
             and (args.first_stream_hz == 0 or (args.streams >= 2 and args.first_stream_hz < min(args.rates)))):
         p.error("invalid stream count, repetitions, rate or duration")
+    if any(rx != 0 and not 64 <= rx <= 1024 for rx in (args.baseline_rx_kib, args.candidate_rx_kib)):
+        p.error("receive-buffer request must be 0 or 64..1024 KiB")
     args.out.mkdir(parents=True, exist_ok=False)
     cpus = sorted(os.sched_getaffinity(0))
     if len(cpus) < (3 if args.pipe_observer else 2):
@@ -270,6 +278,7 @@ def main():
         "cpu_model_if_available": describe_cpus(), "machine": platform.machine(), "kernel": platform.release(),
         "producer_cpu": producer_cpu, "gateway_cpu": child_cpu, "observer_cpu": observer_cpu,
         "binary_sha256": {k: digest(v) for k, v in binaries.items()},
+        "requested_socket_kib": {"baseline": args.baseline_rx_kib, "candidate": args.candidate_rx_kib},
         "latency": "capture at synthetic producer to policy decision at gateway for delivered frames; nearest rank",
         "lost": "unobserved = sent - accepted - recorded rejection; no attribution to transport vs gateway",
     }
@@ -281,7 +290,8 @@ def main():
                 if arm not in binaries:
                     continue
                 result = run(binaries[arm], args.out / f"{rate}-{trial}-{arm}", rate, args.seconds,
-                             args.streams, child_cpu, observer_cpu, args.first_stream_hz)
+                             args.streams, child_cpu, observer_cpu, args.first_stream_hz,
+                             args.baseline_rx_kib if arm == "baseline" else args.candidate_rx_kib)
                 row = {"arm": arm, "trial": trial, **result}
                 results.append(row)
                 print(json.dumps(row), flush=True)
