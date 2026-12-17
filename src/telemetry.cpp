@@ -35,6 +35,21 @@ public:
     UdpSocket& operator=(const UdpSocket&) = delete;
     int fd() const noexcept { return fd_; }
 
+    unsigned receive_buffer_bytes(unsigned request_kib) const {
+        if (request_kib) {
+            const int requested = static_cast<int>(request_kib * 1024U);
+            if (::setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &requested, sizeof(requested)) < 0) {
+                fail("setsockopt SO_RCVBUF");
+            }
+        }
+        int actual{};
+        socklen_t len = sizeof(actual);
+        if (::getsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &actual, &len) < 0) {
+            fail("getsockopt SO_RCVBUF");
+        }
+        return static_cast<unsigned>(actual);
+    }
+
     unsigned bind_loopback(unsigned port) const {
         sockaddr_in address{};
         address.sin_family = AF_INET;
@@ -111,12 +126,18 @@ int main(int argc, char** argv) try {
         streams.push_back({std::string(name), vlg::TimelineGate(ttl * ms_to_ns)});
     }
 
+    const auto rx_kib = vlg_app::amount("VLG_TELEMETRY_RX_KIB", "0", 0, 1024);
+    if (rx_kib != 0 && rx_kib < 64) {
+        throw std::invalid_argument("VLG_TELEMETRY_RX_KIB must be 0 or 64..1024");
+    }
     vlg_app::signals();
     UdpSocket input;
+    const auto receive_bytes = input.receive_buffer_bytes(rx_kib);
     const auto actual_port = input.bind_loopback(static_cast<unsigned>(port));
     std::cout.imbue(std::locale::classic());
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
-    std::cout << "{\"type\":\"ready\",\"bind\":\"127.0.0.1\",\"port\":" << actual_port << "}\n";
+    std::cout << "{\"type\":\"ready\",\"bind\":\"127.0.0.1\",\"port\":" << actual_port
+              << ",\"udp_rx_buffer_bytes\":" << receive_bytes << "}\n";
     for (const auto& stream : streams) health(stream, "waiting", mono_ns());
     std::cout.flush();
 

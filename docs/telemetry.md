@@ -22,6 +22,22 @@ VTL1 <stream> <epoch> <sequence> <captured_ns> <value>
 
 输出是每行一个 JSON 对象。采纳的样本为 `type: sample`；健康事件为 `type: health`，状态是 `waiting`、`valid` 或 `stale`；`type: reject` 记录拒收原因。即使完全收不到新包，也独立检查超时。同值的新样本正常通过，冻结重发不会延长有效期。TTL 约束的是可接纳的数据年龄，不是告警 SLA：完全空闲时约每 10 ms 轮询一次，调度和输出阻塞还可能增加告警延迟。先用拒收事件定位协议、代次、时间问题，再用健康事件判断一路是否断更。
 
+## 在受控突发下调整 UDP 接收缓冲
+
+默认沿用 Linux socket 设置。若知道输入存在短时间积压，可给单个 socket 指定请求值，例如：
+
+```sh
+VLG_TELEMETRY_RX_KIB=512 ./build-core/vlg_telemetry 9900 odom_speed:500 oven_temp:2500
+```
+
+仅接受 `0`（默认）或 `64–1024` KiB。启动的 `ready` 行报告 `udp_rx_buffer_bytes`，这是 Linux 返回的生效值，不必等于请求值。本进程不更改系统级参数。更大缓冲可以减少突发丢包，也会允许更多数据在队列中等待；采样时效仍按原始采样时间判定，不会因缓冲增大而放宽。只有在压力路径与错误预算明确时再调整。
+
+```sh
+python3 tools/check_telemetry_rx_buffer.py ./build-core/vlg_telemetry --out rx-compare --repeats 5
+```
+
+对照仅启动本地合成接收进程，并用受控暂停模拟未调度时的输入积压。正常应用不会被脚本暂停。复跑时请看实际的 socket 缓冲和暂停时长，不把某一云机的包数当跨机器规格。
+
 ## 当作 C++ SDK 使用
 
 `cmake --install build-core --prefix /your/install/prefix` 安装核心头文件和 CMake 配置。其他 C++ 工程通过 `find_package(vlg 0.1 CONFIG REQUIRED)`、`target_link_libraries(your_target PRIVATE vlg::core)` 引入（在配置时把安装目录加入 `CMAKE_PREFIX_PATH`），无需 ROS 2、vSomeIP 或本目录源码。每个来源维护独立的 `vlg::TimelineGate`；自有协议只负责解析出采样时间、序号和代次。CTest 会移动安装目录后再构建仓库外消费者，防止只能依赖源码目录使用。

@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 import json
+import os
 from pathlib import Path
 import queue
 import socket
@@ -19,8 +20,13 @@ def run(binary):
         denied = subprocess.run([binary, *args], capture_output=True, timeout=3, text=True)
         assert denied.returncode != 0 and not denied.stdout, (args, denied)
 
+    invalid_buffer = subprocess.run([binary, "0", "odom:90"], capture_output=True, timeout=3, text=True,
+                                    env={**os.environ, "VLG_TELEMETRY_RX_KIB": "63"})
+    assert invalid_buffer.returncode != 0 and not invalid_buffer.stdout
+
     gateway = subprocess.Popen(
         [binary, "0", "odom_speed:500", "oven_temp:2500"],
+        env={**os.environ, "VLG_TELEMETRY_RX_KIB": "0"},
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     rows = []
@@ -54,7 +60,7 @@ def run(binary):
 
     try:
         ready = wait_for(lambda row: row["type"] == "ready")
-        assert ready["bind"] == "127.0.0.1" and 0 < ready["port"] <= 65535
+        assert ready["bind"] == "127.0.0.1" and 0 < ready["port"] <= 65535 and ready["udp_rx_buffer_bytes"] > 0
         wait_for(lambda row: row.get("state") == "waiting" and row.get("stream") == "oven_temp")
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as producer:
             producer.connect(("127.0.0.1", ready["port"]))
