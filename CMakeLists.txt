@@ -5,10 +5,30 @@ option(VLG_FULL_STACK "Build the real vSomeIP + ROS 2 applications" ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 add_library(vlg_core INTERFACE)
-target_include_directories(vlg_core INTERFACE "${PROJECT_SOURCE_DIR}/include")
+target_compile_features(vlg_core INTERFACE cxx_std_17)
+target_include_directories(vlg_core INTERFACE
+  "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>"
+  "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+set_target_properties(vlg_core PROPERTIES EXPORT_NAME core)
+install(TARGETS vlg_core EXPORT vlg_core_targets)
+install(FILES include/vlg/timeline.hpp include/vlg/freshness.hpp include/vlg/telemetry.hpp include/vlg/wire.hpp
+  DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/vlg")
+set(vlg_package_destination "${CMAKE_INSTALL_LIBDIR}/cmake/vlg")
+install(EXPORT vlg_core_targets NAMESPACE vlg:: FILE vlgConfig.cmake DESTINATION "${vlg_package_destination}")
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/vlgConfigVersion.cmake"
+  VERSION "${PROJECT_VERSION}" COMPATIBILITY SameMinorVersion ARCH_INDEPENDENT)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/vlgConfigVersion.cmake" DESTINATION "${vlg_package_destination}")
 
 if(BUILD_TESTING)
+  add_test(NAME vlg_sdk_install COMMAND "${CMAKE_COMMAND}"
+    "-DVLG_BUILD=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DVLG_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DVLG_CTEST=${CMAKE_CTEST_COMMAND}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_sdk_install.cmake")
+  set_tests_properties(vlg_sdk_install PROPERTIES TIMEOUT 45)
   foreach(name IN ITEMS freshness freshness_replay wire)
     add_executable(vlg_${name}_test tests/${name}_test.cpp)
     target_link_libraries(vlg_${name}_test PRIVATE vlg_core)

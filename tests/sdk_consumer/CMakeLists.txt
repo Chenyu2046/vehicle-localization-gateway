@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(external_sensor_example LANGUAGES CXX)
+enable_testing()
+find_package(vlg 0.1.0 EXACT CONFIG REQUIRED PATHS "${VLG_STAGED_PREFIX}" NO_DEFAULT_PATH)
+add_executable(sensor_consumer main.cpp)
+target_link_libraries(sensor_consumer PRIVATE vlg::core)
+add_test(NAME installed_sdk_behavior COMMAND sensor_consumer)

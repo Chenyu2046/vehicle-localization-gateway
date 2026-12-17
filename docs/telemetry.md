@@ -22,6 +22,10 @@ VTL1 <stream> <epoch> <sequence> <captured_ns> <value>
 
 输出是每行一个 JSON 对象。采纳的样本为 `type: sample`；健康事件为 `type: health`，状态是 `waiting`、`valid` 或 `stale`；`type: reject` 记录拒收原因。即使完全收不到新包，也独立检查超时。同值的新样本正常通过，冻结重发不会延长有效期。先用拒收事件定位协议、代次、时间问题，再用健康事件判断一路是否断更。
 
+## 当作 C++ SDK 使用
+
+`cmake --install build-core --prefix /your/install/prefix` 安装核心头文件和 CMake 配置。其他 C++ 工程通过 `find_package(vlg 0.1 CONFIG REQUIRED)`、`target_link_libraries(your_target PRIVATE vlg::core)` 引入（在配置时把安装目录加入 `CMAKE_PREFIX_PATH`），无需 ROS 2、vSomeIP 或本目录源码。每个来源维护独立的 `vlg::TimelineGate`；自有协议只负责解析出采样时间、序号和代次。CTest 会移动安装目录后再构建仓库外消费者，防止只能依赖源码目录使用。
+
 ## 不保证什么
 
 这是同机适配接口，不是原生 MQTT/OPC UA/工业现场总线，也不读真车或实机机器人。没有跨主机时钟同步、身份认证、持久水位或 UDP 重传保证；多个不互信的租户不能共用这个入口。消费者应持续读 stdout；若把输出连接到不读的管道，进程可能被 I/O 背压拖住。C++ JSONL 字段 `at_ns` 是网关判断时刻，不是下游实际使用时刻。
