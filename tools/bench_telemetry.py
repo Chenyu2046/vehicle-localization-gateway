@@ -37,6 +37,17 @@ def vm_kib(pid, field):
     return None
 
 
+def socket_drops(pid, port):
+    """Read just the measured child's bound IPv4 loopback UDP endpoint."""
+    local = f"0100007F:{port:04X}"
+    try:
+        with Path(f"/proc/{pid}/net/udp").open() as table:
+            return next((int(cols[-1]) for cols in (line.split() for line in table)
+                         if len(cols) >= 13 and cols[1] == local), None)
+    except (OSError, ValueError):
+        return None
+
+
 def ready(file, process):
     end = time.monotonic() + 5
     while time.monotonic() < end:
@@ -99,6 +110,7 @@ def run(binary, directory, rate, seconds, streams, child_cpu, observer_cpu, prob
                 finish = time.monotonic_ns()
             time.sleep(0.25)
             peak_rss = vm_kib(process.pid, "VmHWM")
+            socket_rx_drops = socket_drops(process.pid, port)
         finally:
             if process.poll() is None:
                 process.send_signal(signal.SIGTERM)
@@ -177,6 +189,7 @@ def run(binary, directory, rate, seconds, streams, child_cpu, observer_cpu, prob
         "cpu_user_system_seconds_process_lifetime": cpu_seconds,
         "gateway_cpu_ms_per_1000_offered": cpu_seconds * 1_000_000 / n,
         "gateway_peak_rss_kib": peak_rss,
+        "linux_udp_socket_drops": socket_rx_drops,
     }
     (directory / "report.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
@@ -205,7 +218,7 @@ def median_summary(results):
             rows = [r for r in results if r["arm"] == arm and r["rate_target_per_s"] == rate]
             out = {}
             for key in ("throughput_per_s", "policy_rejected", "unobserved", "gateway_cpu_ms_per_1000_offered",
-                        "gateway_peak_rss_kib"):
+                        "gateway_peak_rss_kib", "linux_udp_socket_drops"):
                 vals = [r[key] for r in rows if r[key] is not None]
                 out[key] = {"median": median(vals), "min": min(vals), "max": max(vals)} if vals else None
             for key in ("p50_us", "p95_us", "p99_us"):

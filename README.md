@@ -19,12 +19,12 @@ bash deploy/verify.sh evidence 5
 
 Docker 构建执行 C++/Python 测试，脚本运行成对的故障、压力、慢端使用时效对照，以及实际 ROS 健康状态订阅。输出目录须是新目录。运行限定 2 CPU 配额和 4 GiB 内存，不发布公网端口；容器仅使用内部回环及 DDS 共享内存。查看 `evidence` 中的 `summary.json`、每轮 `report.json`、CSV 和日志。
 
-只验证纯 C++ 策略和报文编码：
+不安装 ROS 2 或 vSomeIP，也能测试 C++ 核心、SDK 和本机遥测（UDP 测试另需 Python 3.8+）：
 
 ```sh
 cmake -S . -B build-core -DVLG_FULL_STACK=OFF -DCMAKE_BUILD_TYPE=Release
 cmake --build build-core -j2
-ctest --test-dir build-core --output-on-failure
+(cd build-core && ctest --output-on-failure)
 ```
 
 ## 可选：真正走 SOME/IP 网络路径

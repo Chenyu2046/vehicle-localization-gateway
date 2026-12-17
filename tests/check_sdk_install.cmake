@@ -15,4 +15,4 @@ file(COPY "${VLG_SOURCE}/tests/sdk_consumer/" DESTINATION "${test_root}/consumer
 require_process("${CMAKE_COMMAND}" -S "${test_root}/consumer" -B "${test_root}/consumer-build"
                 "-DVLG_STAGED_PREFIX=${test_root}/relocated")
 require_process("${CMAKE_COMMAND}" --build "${test_root}/consumer-build")
-require_process("${VLG_CTEST}" --test-dir "${test_root}/consumer-build" --output-on-failure)
+require_process("${CMAKE_COMMAND}" -E chdir "${test_root}/consumer-build" "${VLG_CTEST}" --output-on-failure)
