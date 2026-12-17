@@ -10,6 +10,7 @@ from pathlib import Path
 import platform
 import signal
 import socket
+import sys
 import subprocess
 import time
 
@@ -52,18 +53,33 @@ def ready(file, process):
     raise TimeoutError("gateway did not become ready")
 
 
-def run(binary, directory, rate, seconds, streams, child_cpu):
+def run(binary, directory, rate, seconds, streams, child_cpu, observer_cpu, probe_hz):
     directory.mkdir(parents=True, exist_ok=False)
     stream_names = [f"sensor{i:02d}" for i in range(streams)]
     events = directory / "events.jsonl"
     n = int(rate * seconds)
+    def stream_for(i):
+        if not probe_hz:
+            return stream_names[i % streams]
+        if i == 0 or i * probe_hz // rate != (i - 1) * probe_hz // rate:
+            return stream_names[0]
+        return stream_names[1 + (i - i * probe_hz // rate - 1) % (streams - 1)]
+
     captures = []
+    observer = None
+    arrivals = directory / "observer_ns.txt"
     with events.open("wb") as raw, (directory / "stderr.log").open("wb") as err:
         process = subprocess.Popen(
             ["taskset", "-c", str(child_cpu), str(binary), "0",
-             *(name + ":200" for name in stream_names)], stdout=raw, stderr=err,
+             *(name + ":200" for name in stream_names)],
+            stdout=raw if observer_cpu is None else subprocess.PIPE, stderr=err,
         )
         try:
+            if observer_cpu is not None:
+                observer = subprocess.Popen(["taskset", "-c", str(observer_cpu), sys.executable,
+                    str(Path(__file__).with_name("observe_telemetry.py")), str(arrivals)],
+                    stdin=process.stdout, stdout=raw, stderr=err)
+                process.stdout.close()
             port = ready(events, process)
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as tx:
                 tx.connect(("127.0.0.1", port))
@@ -77,7 +93,7 @@ def run(binary, directory, rate, seconds, streams, child_cpu):
                         if wait_ns > 0:
                             time.sleep(wait_ns / 1e9)
                     stamp = time.monotonic_ns()
-                    stream = stream_names[i % streams]
+                    stream = stream_for(i)
                     tx.send(f"VTL1 {stream} 1 {i} {stamp} {i % 5}".encode())
                     captures.append(stamp)
                 finish = time.monotonic_ns()
@@ -99,24 +115,32 @@ def run(binary, directory, rate, seconds, streams, child_cpu):
                     time.sleep(0.01)
             else:
                 raise RuntimeError(f"gateway exited early: {process.returncode}")
+            if observer:
+                if observer.wait(timeout=5) != 0:
+                    raise RuntimeError(f"pipe observer failed: {observer.returncode}")
         if process.returncode != 0:
             raise RuntimeError(f"gateway failed: {process.returncode}")
 
     with (directory / "input.csv").open("w", newline="") as fh:
         writer = csv.writer(fh)
         writer.writerow(["stream", "epoch", "sequence", "captured_ns", "value"])
-        writer.writerows((stream_names[i % streams], 1, i, time_ns, i % 5)
+        writer.writerows((stream_for(i), 1, i, time_ns, i % 5)
                          for i, time_ns in enumerate(captures))
 
-    delivered, policy_dropped = {}, {}
-    for row in (json.loads(line) for line in events.read_text().splitlines()):
+    delivered, observed, policy_dropped = {}, {}, {}
+    raw_rows = events.read_text().splitlines()
+    observed_at = arrivals.read_text().splitlines() if observer else ()
+    if observer and len(observed_at) != len(raw_rows):
+        raise RuntimeError("pipe consumer trace length mismatch")
+    for line_no, line in enumerate(raw_rows):
+        row = json.loads(line)
         k = row["type"]
         if k not in ("sample", "reject"):
             if k not in ("health", "ready"):
                 raise RuntimeError(f"unknown row format: {row}")
             continue
         i = row.get("sequence", -1)
-        if not (0 <= i < n and row.get("epoch") == 1 and row.get("stream") == stream_names[i % streams]):
+        if not (0 <= i < n and row.get("epoch") == 1 and row.get("stream") == stream_for(i)):
             raise RuntimeError(f"unattributed event: {row}")
         if i in delivered or i in policy_dropped:
             raise RuntimeError(f"duplicate result: {row}")
@@ -125,18 +149,31 @@ def run(binary, directory, rate, seconds, streams, child_cpu):
             age = row["at_ns"] - row["captured_ns"]
             assert 0 <= age < 200_000_000, row
             delivered[i] = age
+            if observer:
+                observed_age = int(observed_at[line_no]) - captures[i]
+                if observed_age < age:
+                    raise RuntimeError("observer clock precedes gateway time")
+                observed[i] = observed_age
         else:
             policy_dropped[i] = row["reason"]
     unobserved = n - len(delivered) - len(policy_dropped)
+    probe_expected = [i for i in range(n) if stream_for(i) == stream_names[0]]
+    probe_delivered = [delivered[i] for i in probe_expected if i in delivered]
+    probe_observed = [observed[i] for i in probe_expected if i in observed]
     effective_seconds = (finish - start) / 1e9
     cpu_seconds = resources.ru_utime + resources.ru_stime
     result = {
         "rate_target_per_s": rate, "streams": streams, "offered": n,
-        "phase_seconds": effective_seconds, "offered_per_s": n / effective_seconds,
+        "phase_seconds": effective_seconds, "phase_start_ns": start, "phase_finish_ns": finish,
+        "offered_per_s": n / effective_seconds,
         "accepted": len(delivered), "policy_rejected": len(policy_dropped),
         "policy_reasons": {s: list(policy_dropped.values()).count(s) for s in sorted(set(policy_dropped.values()))},
         "unobserved": unobserved, "throughput_per_s": len(delivered) / effective_seconds,
         "gateway_age_us": quantiles_ns(delivered.values()),
+        "pipe_observer_age_us": quantiles_ns(observed.values()) if observer else None,
+        "first_stream": {"name": stream_names[0], "offered": len(probe_expected),
+                         "accepted": len(probe_delivered), "gateway_age_us": quantiles_ns(probe_delivered),
+                         "pipe_observer_age_us": quantiles_ns(probe_observed) if observer else None},
         "cpu_user_system_seconds_process_lifetime": cpu_seconds,
         "gateway_cpu_ms_per_1000_offered": cpu_seconds * 1_000_000 / n,
         "gateway_peak_rss_kib": peak_rss,
@@ -174,6 +211,11 @@ def median_summary(results):
             for key in ("p50_us", "p95_us", "p99_us"):
                 vals = [r["gateway_age_us"][key] for r in rows if r["gateway_age_us"][key] is not None]
                 out[key] = {"median": median(vals), "min": min(vals), "max": max(vals)} if vals else None
+            for key in ("p50_us", "p95_us", "p99_us"):
+                vals = [r["pipe_observer_age_us"][key] for r in rows
+                        if r["pipe_observer_age_us"] and r["pipe_observer_age_us"][key] is not None]
+                if vals:
+                    out["observer_" + key] = {"median": median(vals), "min": min(vals), "max": max(vals)}
             summary[arm][rate] = out
     return summary
 
@@ -187,14 +229,23 @@ def main():
     p.add_argument("--seconds", type=float, default=2.0)
     p.add_argument("--repeats", type=int, default=5)
     p.add_argument("--streams", type=int, default=16)
+    p.add_argument("--first-stream-hz", type=int, default=0,
+                   help="reserve an evenly paced low-rate stream; 0 uses uniform round robin")
+    p.add_argument("--pipe-observer", action="store_true",
+                   help="measure complete lines at a separate consumer; requires 3 logical CPUs")
     args = p.parse_args()
     if not (1 <= args.streams <= 32 and 1 <= args.repeats <= 50 and 0.1 <= args.seconds <= 120
             and all(1 <= r <= 100_000 and int(r * args.seconds) >= 1 for r in args.rates)
-            and len(args.rates) == len(set(args.rates))):
+            and len(args.rates) == len(set(args.rates))
+            and 0 <= args.first_stream_hz
+            and (args.first_stream_hz == 0 or (args.streams >= 2 and args.first_stream_hz < min(args.rates)))):
         p.error("invalid stream count, repetitions, rate or duration")
     args.out.mkdir(parents=True, exist_ok=False)
     cpus = sorted(os.sched_getaffinity(0))
+    if len(cpus) < (3 if args.pipe_observer else 2):
+        p.error("requires 2 available logical CPUs (3 with --pipe-observer)")
     producer_cpu, child_cpu = clamp_cpu(cpus, 0), clamp_cpu(cpus, 1)
+    observer_cpu = cpus[2] if args.pipe_observer else None
     os.sched_setaffinity(0, {producer_cpu})
     binaries = {"candidate": args.candidate.resolve()}
     if args.baseline:
@@ -202,8 +253,9 @@ def main():
     results = []
     provenance = {
         "target_duration_s": args.seconds, "repeats": args.repeats, "streams": args.streams,
+        "first_stream_hz": args.first_stream_hz,
         "cpu_model_if_available": describe_cpus(), "machine": platform.machine(), "kernel": platform.release(),
-        "producer_cpu": producer_cpu, "gateway_cpu": child_cpu,
+        "producer_cpu": producer_cpu, "gateway_cpu": child_cpu, "observer_cpu": observer_cpu,
         "binary_sha256": {k: digest(v) for k, v in binaries.items()},
         "latency": "capture at synthetic producer to policy decision at gateway for delivered frames; nearest rank",
         "lost": "unobserved = sent - accepted - recorded rejection; no attribution to transport vs gateway",
@@ -215,7 +267,8 @@ def main():
             for arm in order:
                 if arm not in binaries:
                     continue
-                result = run(binaries[arm], args.out / f"{rate}-{trial}-{arm}", rate, args.seconds, args.streams, child_cpu)
+                result = run(binaries[arm], args.out / f"{rate}-{trial}-{arm}", rate, args.seconds,
+                             args.streams, child_cpu, observer_cpu, args.first_stream_hz)
                 row = {"arm": arm, "trial": trial, **result}
                 results.append(row)
                 print(json.dumps(row), flush=True)

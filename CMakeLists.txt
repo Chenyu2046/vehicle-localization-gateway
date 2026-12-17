@@ -52,7 +52,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       add_test(NAME vlg_telemetry_udp
         COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/check_telemetry_udp.py"
         "$<TARGET_FILE:vlg_telemetry>")
-      set_tests_properties(vlg_telemetry_udp PROPERTIES TIMEOUT 25)
+      add_test(NAME vlg_telemetry_restart
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/check_telemetry_restart.py"
+        "$<TARGET_FILE:vlg_telemetry>")
+      set_tests_properties(vlg_telemetry_udp vlg_telemetry_restart PROPERTIES TIMEOUT 25)
     endif()
   endif()
 endif()
