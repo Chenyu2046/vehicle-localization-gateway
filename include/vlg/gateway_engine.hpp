@@ -1,92 +1,119 @@
 #pragma once
-#include <vlg/mailbox.hpp>
+#include <vlg/route_scheduler.hpp>
+#include <vlg/rate_limiter.hpp>
 #include <vlg/transport_iface.hpp>
 #include <vlg/wire.hpp>
 #include <limits>
+#include <map>
 #include <optional>
 #include <tuple>
 
 namespace vlg {
 
-// The owner serializes accept(), step() and drain(). No background clock is
-// hidden here: tests and the application provide the monotonic decision time.
+// The owner serializes accept, step and drain; all times are injectable. An
+// accepted identity is finalized exactly once, including eviction and stop.
 class GatewayEngine {
+    using HealthKey=std::tuple<std::string,std::uint32_t,std::string,std::uint64_t>;
+    struct Context {
+        Context(const RouteConfig& cfg,std::uint64_t ttl_ns)
+            : config(cfg), ttl(ttl_ns), limit(cfg.rate_limit_hz) {
+            for(const auto& e:config.sources) {
+                gates.try_emplace(e.source_id,ttl);
+                if(e.primary) primary=e.source_id;
+            }
+        }
+        RouteConfig config;
+        std::uint64_t ttl;
+        RateLimiter limit;
+        std::uint32_t primary{0};
+        std::map<std::uint32_t,FreshnessGate> gates;
+        std::optional<RoutedFrame> last;
+        std::uint64_t sequence{0};
+        std::optional<HealthKey> health;
+    };
 public:
-    GatewayEngine(IEgress& egress, IAuditSink& audit, std::uint64_t deadline_ns,
-                  bool gate_enabled = true, std::uint32_t route_id = 1,
-                  std::uint32_t source_id = 1, std::uint64_t gateway_epoch = 1)
-        : egress_(egress), audit_(audit), gate_(deadline_ns), ttl_(deadline_ns),
-          gated_(gate_enabled), route_(route_id), source_(source_id), epoch_(gateway_epoch) {}
+    // Compatibility constructor allows nanosecond-scale deterministic tests.
+    GatewayEngine(IEgress& e,IAuditSink& a,std::uint64_t ttl,bool gated=true,
+                  std::uint32_t route=1,std::uint32_t source=1,std::uint64_t epoch=1)
+        : GatewayEngine(e,a,one_route(route,source,epoch),gated,ttl) {}
+    GatewayEngine(IEgress& e,IAuditSink& a,const RouteTable& t,bool gated=true)
+        : GatewayEngine(e,a,t,gated,std::nullopt) {}
 
-    void accept(const Frame& input, std::uint64_t arrival_ns, std::uint64_t decision_ns) {
-        if (stopped_) return;
-        const auto& s = input.sample;
-        RoutedFrame f{route_, {source_, s.epoch, s.sequence}, epoch_, 0,
-                      s.captured_ns, arrival_ns, decision_ns,
-                      s.latitude, s.longitude, s.altitude_m, input.stage};
-        auto decision = gated_ ? gate_.observe(s, decision_ns) : Decision::accepted;
-        audit_.receive(f, decision);
-        if (decision != Decision::accepted) return;
-        if (auto old = pending_.replace(f))
-            audit_.outcome(*old, FrameOutcome::superseded, decision_ns);
+    void accept(const Frame& f,std::uint64_t arrival,std::uint64_t decision) {
+        const auto& ctx=routes_.begin()->second;
+        accept(ctx.config.route_id,ctx.primary,f,arrival,decision);
+    }
+    void accept(std::uint32_t route,std::uint32_t source,const Frame& in,
+                std::uint64_t arrival,std::uint64_t decision) {
+        if(stopped_) return;
+        auto ri=routes_.find(route);
+        if(ri==routes_.end()) return;
+        auto& ctx=ri->second;
+        auto it=ctx.gates.find(source);
+        if(it==ctx.gates.end()) return;
+        const auto& s=in.sample;
+        RoutedFrame f{route,{source,s.epoch,s.sequence},epoch_,0,s.captured_ns,arrival,decision,
+                      s.latitude,s.longitude,s.altitude_m,in.stage};
+        auto verdict=gated_?it->second.observe(s,decision):Decision::accepted;
+        audit_.receive(f,verdict);
+        if(verdict!=Decision::accepted) return;
+        if(auto old=scheduler_.offer(f)) audit_.outcome(*old,FrameOutcome::superseded,decision);
     }
 
     void step(std::uint64_t now) {
-        if (stopped_) return;
-        if (auto f = pending_.take()) {
-            if (gated_ && (expired(f->captured_ns, now) ||
-                           (last_ && f->captured_ns < last_->captured_ns))) {
-                audit_.outcome(*f, FrameOutcome::expired_in_queue, now);
-            } else {
-                if (sequence_ == std::numeric_limits<std::uint64_t>::max())
-                    throw std::overflow_error("route output sequence exhausted");
-                f->output_sequence = ++sequence_;
-                bool ok = false;
-                try { ok = egress_.publish_frame(*f); }
-                catch (const std::exception&) { /* account for a failed publish */ }
-                if (ok) last_ = *f;
-                audit_.outcome(*f, ok ? FrameOutcome::forwarded : FrameOutcome::publish_failed, now);
-            }
-        }
-
-        // Commit one state after the publish decision: no stale->valid flicker
-        // when the old sample expires on the tick that forwards a fresh one.
-        HealthSnapshot s;
-        s.route_id = route_;
-        s.state = !gated_ ? "unverified" : !last_ ? "waiting"
-                : expired(last_->captured_ns, now) ? "stale" : "valid";
-        s.active_source_id = s.state == "valid" ? source_ : 0;
-        s.reason = !gated_ ? "passthrough" : !last_ ? "init"
-                 : s.state == "stale" ? "source_stale" : "primary_ok";
-        s.has_last_frame = last_.has_value();
-        if (last_) s.last_frame = *last_;
-        auto key = std::make_tuple(s.state, s.active_source_id, s.reason,
-                                   gated_ && last_ ? last_->origin.epoch : 0);
-        if (!health_key_ || key != *health_key_) {
-            egress_.publish_health(s);
-            health_key_ = std::move(key);
-        }
+        if(stopped_) return;
+        if(auto f=scheduler_.next()) publish(routes_.at(f->route_id),*f,now);
+        // Compute once AFTER this tick's publish. A fresh replacement never
+        // causes an intermediate stale notification for its expired predecessor.
+        for(auto& entry:routes_) health(entry.second,now);
     }
-
-    bool pending() const noexcept { return !pending_.empty(); }
+    bool pending() const noexcept { return scheduler_.pending(); }
     void drain(std::uint64_t now) {
-        stopped_ = true;
-        if (auto f = pending_.take()) audit_.outcome(*f, FrameOutcome::shutdown_discarded, now);
+        stopped_=true;
+        while(auto f=scheduler_.next()) audit_.outcome(*f,FrameOutcome::shutdown_discarded,now);
     }
 private:
-    bool expired(std::uint64_t captured, std::uint64_t now) const noexcept {
-        return now < captured || now - captured >= ttl_;
+    static RouteTable one_route(std::uint32_t r,std::uint32_t s,std::uint64_t e) {
+        RouteTable t; t.gateway_epoch=e; t.routes[0].route_id=r; t.routes[0].sources[0].source_id=s; return t;
     }
-    IEgress& egress_;
-    IAuditSink& audit_;
-    FreshnessGate gate_;
-    std::uint64_t ttl_;
-    bool gated_;
-    std::uint32_t route_, source_;
-    std::uint64_t epoch_, sequence_{0};
-    bool stopped_{false};
-    LatestMailbox<RoutedFrame> pending_;
-    std::optional<RoutedFrame> last_;
-    std::optional<std::tuple<std::string, std::uint32_t, std::string, std::uint64_t>> health_key_;
+    GatewayEngine(IEgress& e,IAuditSink& a,const RouteTable& t,bool gated,std::optional<std::uint64_t> ttl)
+        : egress_(e),audit_(a),epoch_(t.gateway_epoch),gated_(gated),scheduler_(t) {
+        if(t.routes.empty()) throw std::invalid_argument("no routes");
+        for(const auto& r:t.routes) {
+            if(r.failover.enabled) throw std::invalid_argument("dual-source arbitration not enabled");
+            routes_.try_emplace(r.route_id,r,ttl.value_or(r.deadline_ms*1000000ULL));
+        }
+    }
+    static bool expired(const Context& ctx,std::uint64_t captured,std::uint64_t now) noexcept {
+        return now<captured || now-captured>=ctx.ttl;
+    }
+    void publish(Context& ctx,RoutedFrame& f,std::uint64_t now) {
+        if(gated_ && (expired(ctx,f.captured_ns,now)||(ctx.last && f.captured_ns<ctx.last->captured_ns))) {
+            audit_.outcome(f,FrameOutcome::expired_in_queue,now); return;
+        }
+        if(!ctx.limit.ready(now)) { audit_.outcome(f,FrameOutcome::rate_limited_discarded,now); return; }
+        if(ctx.sequence==std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("route sequence exhausted");
+        f.output_sequence=++ctx.sequence;
+        bool ok=false;
+        try { ok=egress_.publish_frame(f); } catch(const std::exception&) { /* audited below */ }
+        if(ok) { ctx.last=f; ctx.limit.published(now); }
+        audit_.outcome(f,ok?FrameOutcome::forwarded:FrameOutcome::publish_failed,now);
+    }
+    void health(Context& ctx,std::uint64_t now) {
+        HealthSnapshot s;
+        s.route_id=ctx.config.route_id;
+        s.state=!gated_?"unverified":!ctx.last?"waiting":expired(ctx,ctx.last->captured_ns,now)?"stale":"valid";
+        s.active_source_id=s.state=="valid"?ctx.primary:0;
+        s.reason=!gated_?"passthrough":!ctx.last?"init":s.state=="stale"?"source_stale":"primary_ok";
+        s.has_last_frame=ctx.last.has_value();
+        if(ctx.last) s.last_frame=*ctx.last;
+        HealthKey key{s.state,s.active_source_id,s.reason,gated_&&ctx.last?ctx.last->origin.epoch:0};
+        if(!ctx.health || key!=*ctx.health) { egress_.publish_health(s); ctx.health=std::move(key); }
+    }
+    IEgress& egress_; IAuditSink& audit_;
+    std::uint64_t epoch_;
+    bool gated_,stopped_{false};
+    RouteScheduler scheduler_;
+    std::map<std::uint32_t,Context> routes_;
 };
 } // namespace vlg

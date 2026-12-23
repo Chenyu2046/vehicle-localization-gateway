@@ -11,6 +11,8 @@ class GatewayRuntime {
 public:
     GatewayRuntime(IIngress& ingress, IEgress& e, IAuditSink& a, std::uint64_t ttl, bool gated)
         : engine_(e, a, ttl, gated), ingress_(ingress) {}
+    GatewayRuntime(IIngress& in, IEgress& e, IAuditSink& a, const RouteTable& t, bool gated=true)
+        : engine_(e,a,t,gated), ingress_(in), tick_(t.tick_ms) {}
     ~GatewayRuntime() {
         try { stop(); } catch (...) { /* explicit stop reports errors */ }
     }
@@ -25,7 +27,7 @@ public:
             if (!f) return;
             std::lock_guard<std::mutex> g(mu_);
             if (!stopping_.load()) {
-                engine_.accept(*f, packet.arrival_ns, mono_ns());
+                engine_.accept(packet.route_id, packet.source_id, *f, packet.arrival_ns, mono_ns());
                 cv_.notify_one();
             }
         });
@@ -33,7 +35,7 @@ public:
             try {
                 std::unique_lock<std::mutex> lock(mu_);
                 while (!stopping_.load()) {
-                    cv_.wait_for(lock, std::chrono::milliseconds(2), [this] { return stopping_.load() || engine_.pending(); });
+                    cv_.wait_for(lock, tick_, [this] { return stopping_.load() || engine_.pending(); });
                     if (!stopping_.load()) engine_.step(mono_ns());
                 }
             } catch (...) {
@@ -65,6 +67,7 @@ public:
 private:
     GatewayEngine engine_;
     IIngress& ingress_;
+    const std::chrono::milliseconds tick_{2};
     std::mutex mu_;
     std::condition_variable cv_;
     std::atomic<bool> stopping_{false};

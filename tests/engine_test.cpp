@@ -47,4 +47,18 @@ int main() {
         FrameOutcome::forwarded,FrameOutcome::forwarded,FrameOutcome::expired_in_queue,
         FrameOutcome::publish_failed,FrameOutcome::shutdown_discarded}));
     CHECK(s.received.size() == s.outcomes.size());
+    for (auto mode : {ScheduleMode::shared_fifo, ScheduleMode::per_route_isolated}) {
+        Sink multi; RouteTable t; t.mode=mode; t.routes.resize(2);
+        t.routes[1].route_id=17; t.routes[1].sources[0].source_id=99;
+        t.routes[1].rate_limit_hz=50; t.routes[1].critical=false;
+        GatewayEngine g(multi,multi,t);
+        g.accept(1,1,fix(1,0),0,0); g.accept(17,99,fix(1,0),0,0);
+        g.step(1); g.step(1);
+        CHECK(multi.frames.size()==2 && multi.frames[0].output_sequence==1 && multi.frames[1].output_sequence==1);
+        g.accept(17,99,fix(2,2),2,2); g.step(2);
+        CHECK(multi.outcomes.back()==FrameOutcome::rate_limited_discarded);
+        g.accept(1,99,fix(3,3),3,3); // wrong source for the route is never admitted
+        g.accept(42,1,fix(3,3),3,3);
+        CHECK(!g.pending() && multi.received.size()==3);
+    }
 }
