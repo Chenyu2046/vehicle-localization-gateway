@@ -1,0 +1,40 @@
+name: Two-hour isolated gateway endurance
+on:
+  workflow_dispatch:
+  push:
+    branches: ["feat/gateway-architecture-*"]
+    paths: [".github/workflows/endurance.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: endurance-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  soak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 165
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build the actual full stack and native tests
+        run: docker build --build-arg JOBS=2 -f deploy/Dockerfile -t vlg:local .
+      - name: Run one gateway for two hours with twelve alternating source faults
+        run: |
+          mkdir endurance
+          docker run --rm --init --network none --cpus 2 --memory 4g --shm-size 256m \
+            --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+            --mount "type=bind,source=$PWD/endurance,target=/evidence" -e VLG_STRICT_AUDIT=1 \
+            vlg:local bash -c 'python3 tools/check_limits.py --out /evidence/runtime-limits.json && exec python3 tools/soak.py --out /evidence/data --seconds 7200 --faults 12'
+      - name: Independently reconcile anomalies as well as confirmed recoveries
+        if: ${{ !cancelled() && hashFiles('endurance/data/manifest.json') != '' }}
+        run: python3 tools/soak_report.py --describe-unplanned endurance/data | tee endurance/replay.json
+        shell: bash
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: two-hour-raw-${{ github.run_id }}-${{ github.run_attempt }}
+          path: endurance/
+          compression-level: 4
+          retention-days: 7
+          if-no-files-found: warn
