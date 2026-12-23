@@ -58,6 +58,11 @@ if(VLG_FULL_STACK)
     add_test(NAME vlg_navsatfix_real_dds COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/navsatfix_test.py" "$<TARGET_FILE_DIR:vlg_gateway>")
     set_tests_properties(vlg_navsatfix_real_dds PROPERTIES TIMEOUT 60 RESOURCE_LOCK vlg_local
       ENVIRONMENT "ROS_DOMAIN_ID=86;RMW_IMPLEMENTATION=rmw_fastrtps_cpp;FASTRTPS_DEFAULT_PROFILES_FILE=${PROJECT_SOURCE_DIR}/deploy/fastdds-shm.xml")
+    add_executable(vlg_inflight_provider_probe tests/inflight_provider_probe.cpp)
+    target_link_libraries(vlg_inflight_provider_probe PRIVATE vlg_core vlg_someip Threads::Threads)
+    add_test(NAME vlg_real_inflight_kill COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/inflight_provider_test.py" "$<TARGET_FILE_DIR:vlg_gateway>")
+    set_tests_properties(vlg_real_inflight_kill PROPERTIES TIMEOUT 45 RESOURCE_LOCK vlg_local
+      ENVIRONMENT "ROS_DOMAIN_ID=90;RMW_IMPLEMENTATION=rmw_fastrtps_cpp;FASTRTPS_DEFAULT_PROFILES_FILE=${PROJECT_SOURCE_DIR}/deploy/fastdds-shm.xml")
     add_executable(vlg_pending_slot_probe tests/pending_slot_probe.cpp src/ros2_egress.cpp)
     target_link_libraries(vlg_pending_slot_probe PRIVATE vlg_core vlg_someip Threads::Threads)
     ament_target_dependencies(vlg_pending_slot_probe PUBLIC rclcpp std_msgs sensor_msgs)
