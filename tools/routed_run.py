@@ -56,6 +56,8 @@ def topology(path, experiment, policy, tick=2):
 
 
 def run(args):
+    if __package__:from . import metrics_audit as exporter
+    else:import metrics_audit as exporter
     out=args.out.resolve();out.mkdir(parents=True,exist_ok=False)
     spec=topology(out,args.experiment,args.policy,args.tick)
     bins={name:(args.bin_dir/("vlg_"+name)).resolve(strict=True) for name in ("provider","listener","gateway")}
@@ -76,8 +78,14 @@ def run(args):
               "binary_sha256":{n:hashlib.sha256(p.read_bytes()).hexdigest() for n,p in bins.items()},
               "complete":False,"clock":"same host CLOCK_MONOTONIC"}
     save(out/"manifest.json",manifest)
+    scrape_hz=getattr(args,"scrape_hz",0)
+    if not 0<=scrape_hz<=100:raise ValueError("scrape rate outside 0..100")
+    port=exporter.free_port() if scrape_hz else 0
+    manifest["scrape_hz"]=scrape_hz
     children={};optional=set()
     with ExitStack() as stack:
+        scraper=exporter.Scraper(out,port,scrape_hz) if scrape_hz else None
+        if scraper:stack.callback(scraper.stop)
         def start(name,exe,**over):
             c=Child(name,bins[exe],{**env,**over},out,stack);children[name]=c;return c
         def pause(seconds): wait(lambda:False,seconds,timeout_ok=True)
@@ -109,9 +117,10 @@ def run(args):
             wait(lambda:c.poll() is not None,8)
         try:
             rt=start("router","router");marker(rt,"VLG_ROUTER_STARTED")
-            gw=start("gateway","gateway",VLG_AUDIT_CSV=str(out/"gateway.routed.csv"))
+            gw=start("gateway","gateway",VLG_METRICS_PORT=str(port),VLG_AUDIT_CSV=str(out/"gateway.routed.csv"))
             li=start("listener","listener",VLG_AUDIT_CSV=str(out/"listener.routed.csv"))
             marker(gw,"VLG_DDS_MATCHED")
+            if scraper:scraper.start()
             pattern={}
             if args.experiment=="flap" or args.fault=="freeze":
                 pattern=dict(VLG_PATTERN_WARM="60",VLG_FRESH_FOR="2",VLG_FREEZE_FOR="18",
@@ -167,7 +176,9 @@ def run(args):
                 manifest["planned_per_route"]={"1":round(50*args.duration),"2":round(args.telemetry_hz*args.duration)}
             for c in list(children.values()):
                 if c.role not in ("gateway","listener","router") and c.poll() is None:stop(c)
-            pause(.22);stop(gw);pause(.10);stop(li);stop(rt)
+            pause(.22)
+            if scraper:scraper.snapshot()  # after producers exit and drain, before gateway stops
+            stop(gw);pause(.10);stop(li);stop(rt)
             manifest["resources"]={n:c.rusage for n,c in children.items()}
             manifest["complete"]=True
         finally:
@@ -275,6 +286,10 @@ def summarize(out):
                    critical_receive_expiry_ratio=sum(r["kind"]=="receive" and r["outcome"]=="expired" and r["origin_seq"]>=10 for r in g)/exp,
                    critical_publish_age_p99_ms=percentile([(r["at_ns"]-r["captured_ns"])/1e6 for r in forwarded],.99),
                    critical_use_age_p99_ms=percentile([(r["at_ns"]-r["captured_ns"])/1e6 for r in actual],.99))
+    if m.get("scrape_hz"):
+        if __package__:from .metrics_audit import verify
+        else:from metrics_audit import verify
+        mtr["exporter"]=verify(out)
     return {"schema":1,"errors":err,"metrics":mtr,"audit":audit}
 
 
@@ -285,6 +300,7 @@ def main():
     p.add_argument("--fault",choices=("kill","silence","freeze"),default="kill");p.add_argument("--domain",type=int,default=81)
     p.add_argument("--duration",type=float,default=2.0);p.add_argument("--telemetry-hz",type=int,default=2000);p.add_argument("--tick",type=int,default=2)
     p.add_argument("--matrix",choices=("normal","equal_epoch","both_down","expired_backup","emergency"),default="normal")
+    p.add_argument("--scrape-hz",type=int,default=0,help="0 disables the exporter; 1..100 concurrently scrapes local metrics")
     a=p.parse_args()
     if a.matrix!="normal" and (a.experiment!="kill" or a.policy!="dual"):p.error("matrix cases require dual kill topology")
     policies={"kill":("single","dual"),"flap":("immediate","hysteresis"),"neighbor":("shared_fifo","per_route_isolated")}
