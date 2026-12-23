@@ -4,8 +4,10 @@ import json
 import statistics
 from pathlib import Path
 if __package__:
+    from .paired_design import exact_pairs,recorded_order,shared_inputs
     from .routed_run import run,save,summarize
 else:
+    from paired_design import exact_pairs,recorded_order,shared_inputs
     from routed_run import run,save,summarize
 
 POLICIES=("shared_fifo","per_route_isolated")
@@ -20,19 +22,15 @@ def order(index):
 def compare(pair):
     arms={}
     manifests={}
-    configs={}
+    shared_inputs(pair,POLICIES,scheduler_treatment=True)
     for policy in POLICIES:
         p=pair/policy
         manifests[policy]=json.loads((p/"manifest.json").read_text())
-        config=json.loads((p/"routes.json").read_text())
-        if config["scheduler"].pop("mode")!=policy:raise ValueError("arm mislabeled")
-        configs[policy]=config
         r=summarize(p)
         if r["errors"]:raise ValueError(f"{p}: {r['errors']}")
         arms[policy]=r["metrics"]
     a,b=POLICIES
-    if configs[a]!=configs[b]:raise ValueError("route configuration changed apart from scheduler")
-    for key in ("binary_sha256","primary_hz","telemetry_hz","duration_s","planned_per_route"):
+    for key in ("domain","experiment","matrix","binary_sha256","primary_hz","telemetry_hz","duration_s","planned_per_route"):
         if manifests[a][key]!=manifests[b][key]:raise ValueError(f"arm mismatch: {key}")
     if arms[a]["offered"]!=arms[b]["offered"]:raise ValueError("different measured send populations")
     return {"arms":arms,"delta_isolated_minus_shared":{k:arms[b][k]-arms[a][k] for k in KEYS}}
@@ -40,7 +38,16 @@ def compare(pair):
 
 def summarize_batch(out,n):
     if not 1<=n<=50:raise ValueError("out of range")
-    pairs=[compare(out/f"pair-{i+1}") for i in range(n)]
+    exact_pairs(out,n)
+    pairs=[]; previous_end=0; workload=None
+    for i in range(n):
+        d=out/f"pair-{i+1}"
+        runs=[json.loads((d/arm/"manifest.json").read_text()) for arm in order(i)]
+        previous_end=recorded_order(runs,previous_end)
+        current=tuple(runs[0][k] for k in ("domain","duration_s","binary_sha256","primary_hz","telemetry_hz","planned_per_route"))
+        if workload is None:workload=current
+        if current!=workload:raise ValueError("load or binary changed across pairs")
+        pairs.append(compare(d))
     return {"schema":1,"complete":True,"pairs":n,"pair_results":pairs,
             "explanation":"medians across matched, alternating A/B pairs; no improvement threshold assumed",
             "median":{p:{k:statistics.median(x["arms"][p][k] for x in pairs) for k in KEYS} for p in POLICIES},

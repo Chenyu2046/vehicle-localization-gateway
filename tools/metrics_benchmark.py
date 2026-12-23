@@ -3,18 +3,29 @@
 import argparse,json,statistics
 from pathlib import Path
 if __package__:
+    from .paired_design import exact_pairs,recorded_order,shared_inputs
     from .routed_run import run,save,summarize
 else:
+    from paired_design import exact_pairs,recorded_order,shared_inputs
     from routed_run import run,save,summarize
 
 def compare(out,n,threshold_ms):
-    pairs=[]
+    plan=json.loads((out/"plan.json").read_text())
+    if (plan["pairs"],plan["margin_ms"],plan["order"])!=(n,threshold_ms,"off/on then on/off, alternating"):
+        raise ValueError("altered exporter treatment declaration")
+    exact_pairs(out,n)
+    pairs=[]; previous_end=0; build=None
     for i in range(n):
         d=out/f"pair-{i+1}";a,b=d/"off",d/"on"
         muts=[json.loads((arm/"manifest.json").read_text()) for arm in (a,b)]
-        for field in ("binary_sha256","duration_s","planned_per_route","primary_hz","telemetry_hz","policy"):
+        shared_inputs(d,("off","on"))
+        previous_end=recorded_order(muts if i%2==0 else muts[::-1],previous_end)
+        if build is None:build=muts[0]["binary_sha256"]
+        if muts[0]["binary_sha256"]!=build:raise ValueError("binary changed within series")
+        if (muts[0]["primary_hz"],muts[0]["telemetry_hz"],muts[0]["duration_s"])!=(50,plan["telemetry_hz"],plan["duration"]):raise ValueError("run does not match declared load")
+        for field in ("domain","experiment","matrix","binary_sha256","duration_s","planned_per_route","primary_hz","telemetry_hz","policy"):
             if muts[0][field]!=muts[1][field]:raise ValueError(f"not comparable: {field}")
-        if muts[0]["scrape_hz"]!=0 or muts[1]["scrape_hz"]<=0:raise ValueError("incorrect treatment")
+        if muts[0]["scrape_hz"]!=0 or muts[1]["scrape_hz"]!=plan["scrape_hz"] or plan["scrape_hz"]<=0:raise ValueError("incorrect treatment")
         rows=[summarize(arm) for arm in (a,b)]
         if any(r["errors"] for r in rows):raise ValueError("raw route reconciliation failed")
         arms=[r["metrics"] for r in rows]

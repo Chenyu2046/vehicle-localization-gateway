@@ -7,4 +7,4 @@ class NeighborTest(unittest.TestCase):
         self.assertEqual(order(1),order(0)[::-1]);self.assertEqual(order(2),order(0))
     def test_missing_evidence_cannot_pass(self):
         with tempfile.TemporaryDirectory() as p:
-            with self.assertRaises(FileNotFoundError):summarize_batch(Path(p),1)
+            with self.assertRaisesRegex(ValueError,"missing pair"):summarize_batch(Path(p),1)
