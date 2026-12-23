@@ -36,7 +36,7 @@ def profile(table,role,interface_index):
                          "eventgroups":[{"eventgroup":hex(spec["eventgroup"]),"events":[event]}]})
     return {"network":name,"unicast":addr(role),"routing":name,"prefix":"64",
             "applications":[{"name":name,"id":hex(client),"threads":"2","max_dispatchers":"0"}],
-            "logging":{"level":"warning","console":"false","dlt":"false"},"services":services,
+            "logging":{"level":"info","console":"false","dlt":"false","file":{"enable":"true","path":"/evidence/"+role+"-vsomeip.log"}},"services":services,
             "service-discovery":{"enable":"true","protocol":"udp","port":"30490",
                 "multicast":f"ff02::114%{interface_index}","ttl":"3","initial_delay_min":"10",
                 "initial_delay_max":"30","repetitions_base_delay":"50","repetitions_max":"3",

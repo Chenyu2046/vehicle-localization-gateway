@@ -6,10 +6,10 @@ from pathlib import Path
 import re
 
 if __package__:
-    from .multiwire_config import ROLES,SUBNET,profile,routes
+    from .multiwire_config import ROLES,SUBNET,addr,profile,routes
     from .routed_report import audit_routes,compare_senders,rows
 else:
-    from multiwire_config import ROLES,SUBNET,profile,routes
+    from multiwire_config import ROLES,SUBNET,addr,profile,routes
     from routed_report import audit_routes,compare_senders,rows
 
 ECHO="VLG_REMOTE_ECHO subscriber=0 request_client=17665 reliable=1 echo=match"
@@ -27,10 +27,24 @@ def overlap(intervals):
     return max(0,upper-lower)
 
 
+def actual_namespaces(data,image_id):
+    roles=data["roles"];network=data["network_id"]
+    need(set(roles)==set(ROLES) and re.fullmatch("[0-9a-f]{64}",network),"incomplete Docker network identity")
+    ns=set()
+    for role,r in roles.items():
+        need(r["running"] and r["image_id"]==image_id and r["ipv6"]==addr(role) and
+             r["network_ids"]==[network] and r["port_bindings"]=={},"incorrect actual container topology: "+role)
+        need(re.fullmatch("[0-9a-f]{64}",r["sandbox_id"]) and r["sandbox_id"] not in ns,"shared or missing actual network namespace")
+        ns.add(r["sandbox_id"])
+    return len(ns)
+
+
 def audit(out):
     table=read(out/"routes.json");need(table==routes(),"unexpected route treatment")
     topology=read(out/"network-profile.json")
     need(topology["internal"] and topology["ipv6"] and topology["subnet"]==SUBNET,"not the expected private IPv6 network")
+    namespaces=actual_namespaces(read(out/"container-topology.json"),topology["image_id"])
+    need(read(out/"container-exits.json")=={"primary":137,"backup":0,"telemetry":0,"gateway":0},"unexpected container exit status")
     exits=read(out/"receiver-exits.json");need(exits=={"gateway":0,"nav":0,"other":0},"incomplete receiver shutdown")
     scope=re.compile(r"ff02::114%([1-9][0-9]*)")
     for role in ROLES:
@@ -75,7 +89,7 @@ def audit(out):
     late=[r for r in other if first<=r["at_ns"]<first+500000000]
     need(early and late,"other route did not span primary failure and first backup use")
     return {"integrity_passed":True,"scope":"one real Linux host, four isolated IPv6 Docker namespaces, UDP-SD/TCP, synthetic GNSS",
-            "container_image":topology["image_id"],"sender_sha256":hashes.pop(),"three_sender_overlap_ms":together/1e6,
+            "actual_network_namespaces":namespaces,"container_image":topology["image_id"],"sender_sha256":hashes.pop(),"three_sender_overlap_ms":together/1e6,
             "kill_request_to_accepted_backup_ms":(first-t0)/1e6,
             "docker_kill_command_and_wait_ms":(t1-t0)/1e6,
             "last_primary_capture_to_detection_ms":(at-max(r["captured_ns"] for r in pre if r["at_ns"]<=at))/1e6,

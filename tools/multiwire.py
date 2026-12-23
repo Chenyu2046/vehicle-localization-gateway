@@ -148,6 +148,15 @@ def host(path):
             if snap=={1:("valid",1),2:("valid",10)}:save(path/"before-health.json",state);return True
             return False
         wait(ready,10,"primary and telemetry valid before injection")
+        topology={}
+        for role in ROLES:
+            inspected=json.loads(docker("inspect",name(role)))[0]
+            ns=inspected["NetworkSettings"];networks=ns["Networks"]
+            topology[role]={"running":inspected["State"]["Running"],"image_id":inspected["Image"],
+                            "network_ids":[n["NetworkID"] for n in networks.values()],
+                            "ipv6":networks[token]["GlobalIPv6Address"],"sandbox_id":ns["SandboxID"],
+                            "port_bindings":inspected["HostConfig"].get("PortBindings") or {}}
+        save(path/"container-topology.json",{"network_id":net["Id"],"roles":topology})
         time.sleep(.75)
         fault={"before_docker_kill_ns":NOW(),"primary_running":True}
         docker("kill","--signal","KILL",name("primary"))
@@ -161,11 +170,15 @@ def host(path):
             return False
         wait(recovered,7,"active backup and uninterrupted second route")
         time.sleep(.7)
+        exit_codes={"primary":code}
         for role in ("telemetry","backup"):
             docker("stop","--time","5",name(role));rc=int(docker("wait",name(role)))
+            exit_codes[role]=rc
             if rc:raise RuntimeError(f"{role}: exit {rc}")
         (path/"stop-receiver").touch(exist_ok=False)
-        if int(docker("wait",name("gateway"),timeout=12)):raise RuntimeError("receiver cleanup failed")
+        exit_codes["gateway"]=int(docker("wait",name("gateway"),timeout=12))
+        save(path/"container-exits.json",exit_codes)
+        if exit_codes["gateway"]:raise RuntimeError("receiver cleanup failed")
     finally:
         for role in reversed(created):
             try:
