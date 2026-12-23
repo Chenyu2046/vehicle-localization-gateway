@@ -27,6 +27,9 @@ inline unsigned amount(const char* name, const char* fallback, unsigned low, uns
     if (pos != s.size() || val < low || val > high) throw std::invalid_argument(name);
     return static_cast<unsigned>(val);
 }
+inline vlg::Frame original_frame(const vlg::RoutedFrame& f) {
+    return {{f.origin.epoch, f.origin.sequence, f.captured_ns, f.latitude, f.longitude, f.altitude_m}, f.stage};
+}
 inline std::mutex output;
 inline void header() { std::cout << "kind,at_ns,epoch,sequence,captured_ns,decision,scenario\n"; }
 inline void log(const char* kind, const vlg::Frame& f, const char* decision, std::uint64_t at = vlg::mono_ns()) {

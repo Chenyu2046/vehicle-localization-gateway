@@ -1,103 +1,124 @@
 #include "app_support.hpp"
+#include "ros2_egress.hpp"
+#include <vlg/gateway_engine.hpp>
 #include <vlg/someip.hpp>
-#include <rclcpp/rclcpp.hpp>
-#include <std_msgs/msg/string.hpp>
-#include <chrono>
 #include <condition_variable>
-#include <optional>
+#include <exception>
 #include <thread>
 
-int main(int argc, char** argv) try {
-    using namespace vlg;
-    using namespace vlg_app;
-    using namespace std::chrono_literals;
-    const auto mode=env("VLG_MODE","gate");
-    if (mode!="gate" && mode!="passthrough") throw std::invalid_argument("invalid VLG_MODE");
-    const bool gate_enabled=mode=="gate";
-    const auto deadline=amount("VLG_DEADLINE_MS","200",1,10000)*1000000ULL;
-    const auto expected_readers=amount("VLG_EXPECT_READERS","1",0,16);
-    const auto expected_health_readers=amount("VLG_EXPECT_HEALTH_READERS","0",0,16);
-    header();
-    rclcpp::init(argc,argv,rclcpp::InitOptions{},rclcpp::SignalHandlerOptions::None);
-    signals();
-    auto node=std::make_shared<rclcpp::Node>("vlg_gateway");
-    auto pub=node->create_publisher<std_msgs::msg::String>("vlg/fix",rclcpp::QoS(16).best_effort().durability_volatile());
-    // Health is low-frequency state, not a copy of every data notification.
-    // Transient-local keeps the current state available to late readers.
-    auto health=node->create_publisher<std_msgs::msg::String>("vlg/health",rclcpp::QoS(1).reliable().transient_local());
-    const auto set_health = [&](const char* state, const std::optional<Frame>& last) {
-        std_msgs::msg::String msg;
-        msg.data=state;
-        if (last) {
-            msg.data += " ";
-            msg.data += encode(*last);
-        }
-        health->publish(msg);
-    };
-    set_health(gate_enabled?"waiting":"unverified",std::nullopt);
-    std::mutex mutex;
-    std::condition_variable received;
-    std::optional<Frame> slot;
-    std::optional<Frame> last_forwarded;
-    bool was_valid=false;
-    bool matched_logged=false;
-    FreshnessGate gate(deadline);
-    SomeIpReceiver ingress;
-    ingress.start([&](const std::vector<std::uint8_t>& bytes) {
-        const auto now=mono_ns();
-        if (bytes.empty() || bytes.size()>192) return;
-        const auto frame=decode(std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size()));
-        if (!frame) return;  // Malformed bytes aren't valid samples in either arm.
-        std::lock_guard<std::mutex> guard(mutex);
-        const auto verdict=gate_enabled ? gate.observe(frame->sample,now) : Decision::accepted;
-        log("receive",*frame,to_string(verdict),now);
-        if (verdict!=Decision::accepted) return;
-        if (slot) log("replace",*slot,"superseded",now);
-        slot=*frame;
-        received.notify_one();
-    });
-    std::cerr << "VLG_GATEWAY_STARTED" << std::endl;
-    while (!exit_requested && rclcpp::ok()) {
-        ingress.check_health();
-        if (!matched_logged && pub->get_subscription_count() >= expected_readers &&
-            health->get_subscription_count() >= expected_health_readers) {
-            std::cerr << "VLG_DDS_MATCHED" << std::endl;
-            matched_logged=true;
-        }
-        std::optional<Frame> frame;
-        {
-            std::unique_lock<std::mutex> guard(mutex);
-            received.wait_for(guard,2ms,[&]{return slot.has_value();});
-            frame=slot;
-            slot.reset();
-        }
-        const auto now=mono_ns();
-        if (gate_enabled && was_valid && last_forwarded &&
-            now-last_forwarded->sample.captured_ns >= deadline) {
-            log("alert",*last_forwarded,"stale",now);
-            set_health("stale",last_forwarded);
-            was_valid=false;
-        }
-        if (!frame) continue;
-        if (gate_enabled && (now<frame->sample.captured_ns ||
-            now-frame->sample.captured_ns>=deadline)) {
-            log("drop",*frame,"expired_in_queue",now);
-            continue;
-        }
-        std_msgs::msg::String msg;
-        msg.data=encode(*frame);
-        pub->publish(msg);
-        log("forward",*frame,"accepted");
-        if (gate_enabled) {
-            const bool epoch_changed=last_forwarded && last_forwarded->sample.epoch!=frame->sample.epoch;
-            last_forwarded=*frame;
-            if (!was_valid || epoch_changed) set_health("valid",last_forwarded);
-            was_valid=true;
-        }
+namespace {
+using namespace vlg;
+using namespace vlg_app;
+using namespace std::chrono_literals;
+
+class CsvAudit final : public IAuditSink {
+    void receive(const RoutedFrame& f, Decision d) override {
+        log("receive", original_frame(f), to_string(d), f.decision_ns);
     }
-    ingress.stop();
+    void outcome(const RoutedFrame& f, FrameOutcome o, std::uint64_t at) override {
+        const bool sent = o == FrameOutcome::forwarded;
+        log(sent ? "forward" : o == FrameOutcome::superseded ? "replace" : "drop",
+            original_frame(f), sent ? "accepted" : to_string(o), at);
+    }
+};
+
+class GatewayRuntime {
+public:
+    GatewayRuntime(IEgress& e, IAuditSink& a, std::uint64_t ttl, bool gated)
+        : engine_(e, a, ttl, gated) {}
+    ~GatewayRuntime() {
+        try { stop(); } catch (...) { /* explicit stop reports errors */ }
+    }
+    void start() {
+        engine_.step(mono_ns()); // publish retained waiting state before enabling callbacks
+        ingress_.start([this](const std::vector<std::uint8_t>& bytes) {
+            const auto arrival = mono_ns(); // before parsing and lock contention
+            if (stopping_.load() || bytes.empty() || bytes.size() > 192) return;
+            auto f = decode({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+            if (!f) return;
+            std::lock_guard<std::mutex> g(mu_);
+            if (!stopping_.load()) {
+                engine_.accept(*f, arrival, mono_ns());
+                cv_.notify_one();
+            }
+        });
+        scheduler_ = std::thread([this] {
+            try {
+                std::unique_lock<std::mutex> lock(mu_);
+                while (!stopping_.load()) {
+                    cv_.wait_for(lock, 2ms, [this] { return stopping_.load() || engine_.pending(); });
+                    if (!stopping_.load()) engine_.step(mono_ns());
+                }
+            } catch (...) {
+                std::lock_guard<std::mutex> g(mu_);
+                error_ = std::current_exception();
+            }
+        });
+    }
+    void check() {
+        ingress_.check_health();
+        std::lock_guard<std::mutex> g(mu_);
+        if (error_) std::rethrow_exception(error_);
+    }
+    void stop() {
+        if (stopped_) return;
+        stopping_.store(true);
+        std::exception_ptr first;
+        try { ingress_.stop(); } catch (...) { first = std::current_exception(); }
+        try {
+            std::lock_guard<std::mutex> g(mu_);
+            engine_.drain(mono_ns());
+        } catch (...) { if (!first) first = std::current_exception(); }
+        cv_.notify_all();
+        if (scheduler_.joinable()) scheduler_.join();
+        stopped_ = true;
+        if (first) std::rethrow_exception(first);
+        if (error_) std::rethrow_exception(error_);
+    }
+private:
+    GatewayEngine engine_;
+    SomeIpReceiver ingress_;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::atomic<bool> stopping_{false};
+    bool stopped_{false};
+    std::thread scheduler_;
+    std::exception_ptr error_;
+};
+}
+
+int main(int argc, char** argv) try {
+    const auto mode = env("VLG_MODE", "gate");
+    if (mode != "gate" && mode != "passthrough") throw std::invalid_argument("invalid VLG_MODE");
+    const auto ttl = amount("VLG_DEADLINE_MS","200",1,10000) * 1000000ULL;
+    const auto readers = amount("VLG_EXPECT_READERS","1",0,16);
+    const auto health_readers = amount("VLG_EXPECT_HEALTH_READERS","0",0,16);
+    header();
+    rclcpp::init(argc, argv, rclcpp::InitOptions{}, rclcpp::SignalHandlerOptions::None);
+    signals();
+    {
+        auto node = std::make_shared<rclcpp::Node>("vlg_gateway");
+        Ros2Egress egress(node);
+        CsvAudit audit;
+        GatewayRuntime runtime(egress, audit, ttl, mode == "gate");
+        runtime.start();
+        std::cerr << "VLG_GATEWAY_STARTED" << std::endl;
+        bool matched = false;
+        while (!exit_requested && rclcpp::ok()) {
+            runtime.check();
+            if (!matched && egress.matched_fix_readers(1) >= readers &&
+                egress.matched_health_readers(1) >= health_readers) {
+                matched = true;
+                std::cerr << "VLG_DDS_MATCHED" << std::endl;
+            }
+            std::this_thread::sleep_for(2ms);
+        }
+        runtime.stop();
+    }
     rclcpp::shutdown();
     return 0;
 } catch (const std::exception& e) {
-    std::cerr << "gateway: " << e.what() << '\n'; return 1;
+    if (rclcpp::ok()) rclcpp::shutdown();
+    std::cerr << "gateway: " << e.what() << '\n';
+    return 1;
 }
