@@ -53,9 +53,13 @@ def main(args=None):
     p.add_argument("--out",required=True,type=Path);p.add_argument("--bin-dir",default=Path("build"),type=Path)
     p.add_argument("--repeats",type=int,default=5);p.add_argument("--telemetry-hz",type=int,default=4000)
     p.add_argument("--duration",type=float,default=3);p.add_argument("--domain",type=int,default=84)
+    p.add_argument("--check-only",action="store_true",help="recompute from existing raw traces; never write into the run")
     a=p.parse_args(args)
     if not (1<=a.repeats<=50 and 1000<=a.telemetry_hz<=8000 and 1<=a.duration<=120 and 0<=a.domain<=100):p.error("workload out of range")
-    out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
+    out=a.out.resolve()
+    if a.check_only:
+        print(json.dumps(summarize_batch(out,a.repeats),sort_keys=True));return
+    out.mkdir(parents=True,exist_ok=False)
     status={"complete":False,"requested_pairs":a.repeats,"finished":[]}
     save(out/"summary.json",status)
     try:

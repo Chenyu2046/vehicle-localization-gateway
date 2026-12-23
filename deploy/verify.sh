@@ -40,3 +40,9 @@ done
 for arm in immediate hysteresis; do
     run tools/routed_run.py --bin-dir build --experiment flap --policy "$arm" --duration 4.5 --out "/evidence/ha-flap-$arm"
 done
+
+# One quick CI pair; the lab acceptance report separately requires five pairs.
+run tools/benchmark.py --axis noisy-neighbor --bin-dir build --repeats 1 --telemetry-hz 4000 \
+    --duration 2 --out /evidence/noisy-neighbor
+run tools/benchmark.py --axis noisy-neighbor --check-only --repeats 1 \
+    --out /evidence/noisy-neighbor > "$out/noisy-neighbor-audit.json"
