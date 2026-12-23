@@ -4,10 +4,10 @@ import argparse,csv,json,math
 from collections import Counter
 from pathlib import Path
 if __package__:
-    from .routed_report import rows,identity,output_id,TERMINAL,source_attempts
+    from .routed_report import rows,identity,output_id,TERMINAL,source_attempts,ActiveSourceLedger
     from .metrics_audit import verify as verify_exporter
 else:
-    from routed_report import rows,identity,output_id,TERMINAL,source_attempts
+    from routed_report import rows,identity,output_id,TERMINAL,source_attempts,ActiveSourceLedger
     from metrics_audit import verify as verify_exporter
 
 def require(value,why):
@@ -44,8 +44,9 @@ def verify(out):
     streams={1:source_stream(primary,m["resources"],pending_offers),2:source_stream([out/"backup.csv"],m["resources"],pending_offers)}
     next_send={s:next(records,None) for s,records in streams.items()};not_observed=Counter()
     pending=set();received=Counter();outcomes=Counter();verdicts=Counter();max_pending=0;last_id=None;last_capture=0
-    swaps=[];bins=Counter();max_age=0
+    active=ActiveSourceLedger({1:{1,2}});swaps=[];bins=Counter();max_age=0
     for r in rows(out/"gateway.routed.csv"):
+        active.check(r)
         require(r["route"]==1,"unexpected route");src=r["source"];origin=identity(r);at=r["at_ns"];outcome=r["outcome"]
         if r["kind"]=="transition":
             swaps.append([at,r["previous_source"],r["active_source"],outcome]);continue

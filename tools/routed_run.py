@@ -203,7 +203,8 @@ def run(args):
 def summarize(out):
     m=json.loads((out/"manifest.json").read_text());s=json.loads((out/"routes.json").read_text())
     cfg={r["route_id"]:r["deadline_ms"] for r in s["routes"]}
-    audit=audit_routes(out/"gateway.routed.csv",{"fast":out/"listener.routed.csv"},cfg)
+    ha={r["route_id"]:[src["source_id"] for src in r["sources"]] for r in s["routes"] if r["failover"]["enabled"]}
+    audit=audit_routes(out/"gateway.routed.csv",{"fast":out/"listener.routed.csv"},cfg,ha)
     source_files={(1,1):out/"primary.csv"}
     if (out/"backup.csv").exists():source_files[(1,2)]=out/"backup.csv"
     if (out/"telemetry.csv").exists():source_files[(2,10)]=out/"telemetry.csv"

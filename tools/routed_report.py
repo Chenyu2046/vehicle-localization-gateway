@@ -33,13 +33,35 @@ def percentile(data, p):
     return sorted(data)[max(0, math.ceil(p * len(data))-1)] if data else None
 
 
-def audit_routes(gateway, consumers, deadlines_ms):
+class ActiveSourceLedger:
+    """Fold actual transition events into per-route activity without assuming a
+    primary's source id or relying on a count of transitions."""
+    def __init__(self, ha_sources):
+        self.allowed={int(k):set(v) for k,v in ha_sources.items()}
+        self.active={k:0 for k in self.allowed}
+    def check(self, row):
+        route=row["route"]
+        if route not in self.active:return
+        if row["kind"]=="transition":
+            old,new=row["previous_source"],row["active_source"]
+            if old!=self.active[route] or old==new or new and new not in self.allowed[route]:
+                raise ValueError(f"route {route}: broken active-source chain {old}->{new}")
+            self.active[route]=new
+        elif row["kind"]=="terminal" and row["outcome"]=="forwarded":
+            if not self.active[route] or self.active[route]!=row["source"]:
+                raise ValueError(f"route {route}: forwarded inactive source {row['source']} while active={self.active[route]}")
+
+
+def audit_routes(gateway, consumers, deadlines_ms, ha_sources=None):
     """Check every identity, not only the aggregate sum. Deadlines are per route."""
+    active=ActiveSourceLedger(ha_sources or {})
     accepted, terminal = Counter(), Counter()
     outcomes, published, last = defaultdict(Counter), {}, {}
     ages, rejects, route_receives = defaultdict(list), defaultdict(Counter), Counter()
     transitions, used, errors = [], {}, []
     for r in rows(gateway):
+        try:active.check(r)
+        except ValueError as e:errors.append(str(e))
         key, route, at = identity(r), r["route"], r["at_ns"]
         if route not in deadlines_ms: errors.append(f"unknown route {route}"); continue
         if r["kind"] == "transition":
