@@ -14,3 +14,19 @@ class MultiWireConfigTest(unittest.TestCase):
         self.assertEqual({r["egress"]["fix_topic"] for r in table["routes"]},{"/vehicle/gnss/fix","/vehicle/telemetry/fix"})
     def test_requires_actual_scope(self):
         with self.assertRaises(ValueError):profile(routes(),"primary",0)
+
+
+class WireProfileSerialization(unittest.TestCase):
+    def test_real_serialized_profiles_define_reliable_events_before_group_references(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from tools import multiwire
+        with TemporaryDirectory() as name, patch.object(multiwire,"OUT",Path(name)), patch.object(multiwire.socket,"if_nametoindex",return_value=8):
+            (Path(name)/"routes.json").write_text(json.dumps(routes()))
+            for role in ("primary","backup","telemetry"):
+                env=multiwire.base(role)
+                service=json.loads(Path(env["VSOMEIP_CONFIGURATION"]).read_text())["services"][0]
+                keys=list(service);self.assertLess(keys.index("events"),keys.index("eventgroups"))
+                self.assertEqual(service["events"][0]["is_reliable"],"true")

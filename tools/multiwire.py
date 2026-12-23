@@ -22,16 +22,19 @@ OUT=Path("/evidence")
 NOW=time.monotonic_ns
 
 
-def save(path,value):
+def save(path,value,*,canonical=True):
     staging=path.with_suffix(path.suffix+".writing")
-    staging.write_text(json.dumps(value,sort_keys=True,indent=2)+"\n")
+    staging.write_text(json.dumps(value,sort_keys=canonical,indent=2)+"\n")
     staging.replace(path)
 
 
 def base(role):
     table=json.loads((OUT/"routes.json").read_text())
     p=profile(table,role,socket.if_nametoindex("eth0"))
-    target=OUT/(role+"-profile.json");save(target,p)
+    target=OUT/(role+"-profile.json")
+    # The pinned vSomeIP parser resolves eventgroups while iterating its service
+    # properties: do not sort eventgroups ahead of reliable event definitions.
+    save(target,p,canonical=False)
     env=dict(os.environ,VSOMEIP_CONFIGURATION=str(target),VLG_ROUTES=str(OUT/"routes.json"),
              VLG_STRICT_AUDIT="1",ROS_DOMAIN_ID="87",RMW_IMPLEMENTATION="rmw_fastrtps_cpp",
              FASTRTPS_DEFAULT_PROFILES_FILE=str(ROOT/"deploy/fastdds-shm.xml"),ROS_LOG_DIR=str(OUT/"ros_logs"))
