@@ -1,0 +1,101 @@
+{
+  "1000": {
+    "complete": true,
+    "pairs": 5,
+    "median": {
+      "per_route_isolated": {
+        "critical_publish_age_p99_ms": 13.177918,
+        "critical_queue_expiry_ratio": 0,
+        "critical_receive_expiry_ratio": 0,
+        "critical_use_age_p99_ms": 13.594545,
+        "critical_valid_delivery_ratio": 0.99,
+        "gateway_cpu_pct": 30.779610973698503,
+        "gateway_peak_rss_mib": 24.3046875
+      },
+      "shared_fifo": {
+        "critical_publish_age_p99_ms": 6.988133,
+        "critical_queue_expiry_ratio": 0,
+        "critical_receive_expiry_ratio": 0,
+        "critical_use_age_p99_ms": 13.889645,
+        "critical_valid_delivery_ratio": 1,
+        "gateway_cpu_pct": 28.95812788399011,
+        "gateway_peak_rss_mib": 24.453125
+      }
+    },
+    "paired_median_delta_isolated_minus_shared": {
+      "critical_publish_age_p99_ms": 2.8476459999999992,
+      "critical_queue_expiry_ratio": 0,
+      "critical_receive_expiry_ratio": 0,
+      "critical_use_age_p99_ms": -1.6300910000000002,
+      "critical_valid_delivery_ratio": -0.010000000000000009,
+      "gateway_cpu_pct": -2.296666058687233,
+      "gateway_peak_rss_mib": -0.11328125
+    }
+  },
+  "4000": {
+    "complete": true,
+    "pairs": 5,
+    "median": {
+      "per_route_isolated": {
+        "critical_publish_age_p99_ms": 6.849642,
+        "critical_queue_expiry_ratio": 0,
+        "critical_receive_expiry_ratio": 0,
+        "critical_use_age_p99_ms": 9.784187,
+        "critical_valid_delivery_ratio": 1,
+        "gateway_cpu_pct": 53.69070849187948,
+        "gateway_peak_rss_mib": 26.22265625
+      },
+      "shared_fifo": {
+        "critical_publish_age_p99_ms": 6.753448,
+        "critical_queue_expiry_ratio": 0,
+        "critical_receive_expiry_ratio": 0,
+        "critical_use_age_p99_ms": 8.53531,
+        "critical_valid_delivery_ratio": 1,
+        "gateway_cpu_pct": 49.53258664197406,
+        "gateway_peak_rss_mib": 26.22265625
+      }
+    },
+    "paired_median_delta_isolated_minus_shared": {
+      "critical_publish_age_p99_ms": 0.09619400000000056,
+      "critical_queue_expiry_ratio": 0,
+      "critical_receive_expiry_ratio": 0,
+      "critical_use_age_p99_ms": 1.3938089999999992,
+      "critical_valid_delivery_ratio": 0,
+      "gateway_cpu_pct": 7.834220402997914,
+      "gateway_peak_rss_mib": 0
+    }
+  },
+  "8000": {
+    "complete": true,
+    "pairs": 5,
+    "median": {
+      "per_route_isolated": {
+        "critical_publish_age_p99_ms": 9.368328,
+        "critical_queue_expiry_ratio": 0,
+        "critical_receive_expiry_ratio": 0,
+        "critical_use_age_p99_ms": 10.077979,
+        "critical_valid_delivery_ratio": 1,
+        "gateway_cpu_pct": 74.4459352451708,
+        "gateway_peak_rss_mib": 32.08984375
+      },
+      "shared_fifo": {
+        "critical_publish_age_p99_ms": 15.931243,
+        "critical_queue_expiry_ratio": 0,
+        "critical_receive_expiry_ratio": 0,
+        "critical_use_age_p99_ms": 16.401582,
+        "critical_valid_delivery_ratio": 1,
+        "gateway_cpu_pct": 62.04472550331372,
+        "gateway_peak_rss_mib": 32.08984375
+      }
+    },
+    "paired_median_delta_isolated_minus_shared": {
+      "critical_publish_age_p99_ms": 1.0620060000000002,
+      "critical_queue_expiry_ratio": 0,
+      "critical_receive_expiry_ratio": 0,
+      "critical_use_age_p99_ms": 0.5653079999999999,
+      "critical_valid_delivery_ratio": 0,
+      "gateway_cpu_pct": 6.684560925345416,
+      "gateway_peak_rss_mib": 0
+    }
+  }
+}
