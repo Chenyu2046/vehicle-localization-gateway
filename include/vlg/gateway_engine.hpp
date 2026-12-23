@@ -1,5 +1,6 @@
 #pragma once
 #include <vlg/route_scheduler.hpp>
+#include <vlg/failover.hpp>
 #include <vlg/rate_limiter.hpp>
 #include <vlg/transport_iface.hpp>
 #include <vlg/wire.hpp>
@@ -19,13 +20,15 @@ class GatewayEngine {
             : config(cfg), ttl(ttl_ns), limit(cfg.rate_limit_hz) {
             for(const auto& e:config.sources) {
                 gates.try_emplace(e.source_id,ttl);
-                if(e.primary) primary=e.source_id;
+                if(e.primary) primary=e.source_id; else backup=e.source_id;
             }
+            if(cfg.failover.enabled) arbiter.emplace(primary,backup,ttl,cfg.failover);
         }
         RouteConfig config;
         std::uint64_t ttl;
         RateLimiter limit;
-        std::uint32_t primary{0};
+        std::uint32_t primary{0},backup{0};
+        std::optional<FailoverArbiter> arbiter;
         std::map<std::uint32_t,FreshnessGate> gates;
         std::optional<RoutedFrame> last;
         std::uint64_t sequence{0};
@@ -56,12 +59,30 @@ public:
                       s.latitude,s.longitude,s.altitude_m,in.stage};
         auto verdict=gated_?it->second.observe(s,decision):Decision::accepted;
         audit_.receive(f,verdict);
+        if(ctx.arbiter) {
+            auto before=ctx.arbiter->active();
+            if(verdict==Decision::accepted) ctx.arbiter->on_source_sample(source,s,decision);
+            else if(verdict==Decision::duplicate) ctx.arbiter->on_replay(source,decision);
+            else ctx.arbiter->on_tick(decision);
+            retire_on_switch(ctx,before,decision);
+        }
         if(verdict!=Decision::accepted) return;
+        if(ctx.arbiter && ctx.arbiter->active()!=source) {
+            audit_.outcome(f,FrameOutcome::standby_discarded,decision); return;
+        }
         if(auto old=scheduler_.offer(f)) audit_.outcome(*old,FrameOutcome::superseded,decision);
     }
 
     void step(std::uint64_t now) {
         if(stopped_) return;
+        for(auto& entry:routes_) {
+            auto& ctx=entry.second;
+            if(ctx.arbiter) {
+                auto before=ctx.arbiter->active();
+                ctx.arbiter->on_tick(now); // detects silence with no new callbacks
+                retire_on_switch(ctx,before,now);
+            }
+        }
         if(auto f=scheduler_.next()) publish(routes_.at(f->route_id),*f,now);
         // Compute once AFTER this tick's publish. A fresh replacement never
         // causes an intermediate stale notification for its expired predecessor.
@@ -80,12 +101,21 @@ private:
         : egress_(e),audit_(a),epoch_(t.gateway_epoch),gated_(gated),scheduler_(t) {
         if(t.routes.empty()) throw std::invalid_argument("no routes");
         for(const auto& r:t.routes) {
-            if(r.failover.enabled) throw std::invalid_argument("dual-source arbitration not enabled");
+            if(r.failover.enabled && !gated_) throw std::invalid_argument("failover requires freshness gating");
             routes_.try_emplace(r.route_id,r,ttl.value_or(r.deadline_ms*1000000ULL));
         }
     }
     static bool expired(const Context& ctx,std::uint64_t captured,std::uint64_t now) noexcept {
         return now<captured || now-captured>=ctx.ttl;
+    }
+    void retire_on_switch(Context& ctx,std::uint32_t old,std::uint64_t now) {
+        const auto active=ctx.arbiter->active();
+        if(active==old) return;
+        audit_.transition(ctx.config.route_id,old,active,ctx.arbiter->reason(),now);
+        if(old) scheduler_.remove_source(ctx.config.route_id,old,[&](const RoutedFrame& f) {
+            audit_.outcome(f,expired(ctx,f.captured_ns,now)?FrameOutcome::expired_in_queue:
+                           FrameOutcome::standby_discarded,now);
+        });
     }
     void publish(Context& ctx,RoutedFrame& f,std::uint64_t now) {
         if(gated_ && (expired(ctx,f.captured_ns,now)||(ctx.last && f.captured_ns<ctx.last->captured_ns))) {
@@ -105,9 +135,18 @@ private:
         s.state=!gated_?"unverified":!ctx.last?"waiting":expired(ctx,ctx.last->captured_ns,now)?"stale":"valid";
         s.active_source_id=s.state=="valid"?ctx.primary:0;
         s.reason=!gated_?"passthrough":!ctx.last?"init":s.state=="stale"?"source_stale":"primary_ok";
+        if(ctx.arbiter) {
+            const auto& arb=*ctx.arbiter;
+            s.active_source_id=arb.active();
+            s.reason=arb.state()==ArbiterState::recovering?"primary_recovering":arb.reason();
+            if(arb.state()==ArbiterState::waiting) s.state="waiting";
+            else if(!arb.active() || !ctx.last || ctx.last->origin.source_id!=arb.active() ||
+                    expired(ctx,ctx.last->captured_ns,now)) s.state="stale";
+            else s.state=arb.active()==ctx.primary?"valid":"degraded_backup";
+        }
         s.has_last_frame=ctx.last.has_value();
         if(ctx.last) s.last_frame=*ctx.last;
-        HealthKey key{s.state,s.active_source_id,s.reason,gated_&&ctx.last?ctx.last->origin.epoch:0};
+        HealthKey key{s.state,s.active_source_id,s.reason,ctx.arbiter?ctx.arbiter->active_epoch():gated_&&ctx.last?ctx.last->origin.epoch:0};
         if(!ctx.health || key!=*ctx.health) { egress_.publish_health(s); ctx.health=std::move(key); }
     }
     IEgress& egress_; IAuditSink& audit_;

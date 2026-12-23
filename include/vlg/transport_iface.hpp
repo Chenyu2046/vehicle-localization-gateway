@@ -47,6 +47,7 @@ class IAuditSink {
 public:
     virtual ~IAuditSink() = default;
     virtual void receive(const RoutedFrame&, Decision) = 0;
+    virtual void transition(std::uint32_t, std::uint32_t, std::uint32_t, const char*, std::uint64_t) {}
     virtual void outcome(const RoutedFrame&, FrameOutcome, std::uint64_t now_ns) = 0;
 };
 
