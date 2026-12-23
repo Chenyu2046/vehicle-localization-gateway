@@ -13,7 +13,6 @@
 #include <vector>
 
 namespace vlg {
-enum class Stage : unsigned { stationary=1, freeze, restart, late_old, pressure };
 inline const char* scenario(Stage s) {
     switch (s) {
     case Stage::stationary: return "stationary";
@@ -21,6 +20,8 @@ inline const char* scenario(Stage s) {
     case Stage::restart: return "restart";
     case Stage::late_old: return "late_old";
     case Stage::pressure: return "pressure";
+    case Stage::telemetry: return "telemetry";
+    case Stage::failover: return "failover";
     }
     return "unknown";
 }

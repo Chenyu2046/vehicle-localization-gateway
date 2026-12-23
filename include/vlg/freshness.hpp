@@ -1,20 +1,11 @@
 #pragma once
 
+#include <vlg/types.hpp>
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
 
 namespace vlg {
-
-// One trusted, simulated GNSS source. Set metadata at *acquisition*; a transport
-// retry must not change it. Both endpoints share the same monotonic clock.
-struct Sample {
-    std::uint64_t epoch;
-    std::uint64_t sequence;
-    std::uint64_t captured_ns;
-    double latitude;
-    double longitude;
-};
 
 enum class Decision { accepted, duplicate, older_epoch, out_of_order, expired, invalid };
 
