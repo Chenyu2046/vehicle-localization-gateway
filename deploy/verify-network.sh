@@ -64,7 +64,7 @@ for arm in passthrough gate; do
             sleep 0.35
         fi
         timeout -k 5s 25s docker run --rm "${common[@]}" --name "$name-$role" --ip6 fd42:4500:64:32::2 \
-            --entrypoint /fixture "$name" "$role" >"$dir/$stem.csv" 2>"$dir/$stem.log"
+            --entrypoint python3 "$name" tools/wire_entry.py "$role" >"$dir/$stem.csv" 2>"$dir/$stem.log"
     done
     touch "$dir/senders-complete"
     status=$(timeout 15s docker wait "$name-rx")

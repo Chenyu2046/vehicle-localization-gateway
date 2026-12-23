@@ -3,9 +3,7 @@ FROM vlg:local
 USER 0:0
 WORKDIR /opt/vlg
 COPY transport/tests/two_router/ transport/tests/two_router/
-COPY tools/network_stack.py tools/network_stack.py
-RUN c++ -std=c++17 -O2 -pthread -I build/transport -I include -I src -I /opt/vsomeip/include \
-    transport/tests/two_router/fixture.cpp -L /opt/vsomeip/lib -lvsomeip3 -o /fixture \
- && python3 transport/tests/two_router/run_wire.py --profile provider > /provider.in \
+COPY tools/network_stack.py tools/wire_entry.py tools/
+RUN python3 transport/tests/two_router/run_wire.py --profile provider > /provider.in \
  && python3 transport/tests/two_router/run_wire.py --profile gateway > /gateway.in
 USER 10001:10001

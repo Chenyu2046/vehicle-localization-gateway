@@ -18,7 +18,7 @@ else:
     import report
 
 ROOT = Path(__file__).resolve().parents[1]
-ECHO = 'vSomeIP observed: subscriber=0 request_client=0x4501 reliable=1 echo=match'
+ECHO = 'VLG_REMOTE_ECHO subscriber=0 request_client=17665 reliable=1 echo=match'
 
 
 def save(path, obj):
@@ -29,7 +29,8 @@ def inside(mode):
     # Docker creates a fresh writable bind mount and a private /dev/shm.
     out = Path('/evidence')
     profile = ROOT / 'deploy/fastdds-shm.xml'
-    fixture = Path('/fixture')
+    entry = ROOT / 'tools/wire_entry.py'
+    provider = ROOT / 'build/vlg_provider'
     listener = ROOT / 'build/vlg_listener'
     gateway = ROOT / 'build/vlg_gateway'
     env = dict(os.environ, ROS_DOMAIN_ID='84', RMW_IMPLEMENTATION='rmw_fastrtps_cpp',
@@ -64,8 +65,7 @@ def inside(mode):
                     b'VLG_LISTENER_STARTED' in rx and b'VLG_DDS_DEPTH=16' in rx)
 
         try:
-            # The fixture expands the local multicast scope and execs the unchanged gateway.
-            start('gateway', fixture, 'gnss-gateway')
+            start('gateway', sys.executable, str(entry), 'gnss-gateway')
             start('fast', listener)
             wait_for(ready, 15, 'ROS reader readiness timeout')
             (out / 'gateway-profile.json').write_bytes(Path('/tmp/vlg-wire.json').read_bytes())
@@ -90,7 +90,7 @@ def inside(mode):
     save(out / 'network-arm.json', {
         'mode': mode, 'receiver_exits': exits,
         'sha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                   for p in (fixture, gateway, listener, profile)},
+                   for p in (entry, provider, gateway, listener, profile)},
     })
 
 
@@ -112,7 +112,10 @@ def check_network(folder, role, result):
     if not re.fullmatch(r'ff02::114%[1-9][0-9]*', gateway['service-discovery']['multicast']):
         raise ValueError(f'{role}: gateway multicast not bound to an interface scope')
     for name in ('provider', 'provider_restart'):
-        if ECHO not in (folder / f'{name}.log').read_text().splitlines():
+        lines=(folder / f'{name}.log').read_text().splitlines()
+        if not re.fullmatch(r'[0-9a-f]{64}',arm['sha256'].get('vlg_provider','')) or f"VLG_PRODUCTION_SENDER sha256={arm['sha256']['vlg_provider']}" not in lines:
+            raise ValueError(f'{role}/{name}: production provider fingerprint not found')
+        if ECHO not in lines:
             raise ValueError(f'{role}/{name}: missing reliable probe echo')
     planned = {'stationary': 30, 'freeze': 25, 'restart': 30, 'late_old': 2}
     if {k: v['send'] for k, v in result['scenarios'].items()} != planned:
@@ -137,7 +140,7 @@ def check(out):
     if not gate or base != gate:
         raise ValueError('binaries or DDS profile changed between arms')
     result['scope'] = 'One host: two IPv6 routers, UDP SD + TCP, production gateway and fast DDS reader'
-    result['sender'] = 'test fixture, two sequential sender containers, same IPv6 service address'
+    result['sender'] = 'production vlg_provider (hash checked), two sequential sender containers, same IPv6 service address'
     result['receiver'] = 'one continuous gateway + fast reader per arm, shared-memory DDS'
     result['sha256'] = gate
     save(out / 'report.json', result)

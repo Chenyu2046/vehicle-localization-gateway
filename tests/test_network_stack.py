@@ -16,9 +16,9 @@ class WireEvidence(unittest.TestCase):
         self.folder = Path(directory.name)
         wire.save(self.folder / 'network-arm.json', {
             'mode': 'gate', 'receiver_exits': {'gateway': 0, 'fast': 0},
-            'sha256': {'fixture': 'unit-test-only'}})
+            'sha256': {'vlg_provider': 'a'*64}})
         for name in ('provider', 'provider_restart'):
-            (self.folder / f'{name}.log').write_text(wire.ECHO + '\n')
+            (self.folder / f'{name}.log').write_text('VLG_PRODUCTION_SENDER sha256='+'a'*64+'\n'+wire.ECHO+'\n')
         for name, role, suffix in [('gateway-profile', 'vlg-gateway', '3'),
                                    ('provider-template', 'vlg-provider', '2')]:
             wire.save(self.folder / f'{name}.json', {
@@ -36,10 +36,14 @@ class WireEvidence(unittest.TestCase):
         return wire.check_network(self.folder, 'gate', self.run_summary)
 
     def test_second_epoch_needs_its_own_reliable_echo(self):
-        self.assertEqual(self.check(), {'fixture': 'unit-test-only'})
-        (self.folder / 'provider_restart.log').write_text('started\n')
+        self.assertEqual(self.check(), {'vlg_provider': 'a'*64})
+        (self.folder / 'provider_restart.log').write_text('VLG_PRODUCTION_SENDER sha256='+'a'*64+'\n')
         with self.assertRaisesRegex(ValueError, 'probe echo'):
             self.check()
+
+    def test_same_workload_from_fixture_does_not_count(self):
+        (self.folder/'provider.log').write_text(wire.ECHO+'\n')
+        with self.assertRaisesRegex(ValueError,'production provider'): self.check()
 
     def test_static_gateway_service_invalidates_discovery_evidence(self):
         path = self.folder / 'gateway-profile.json'
