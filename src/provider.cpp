@@ -93,6 +93,8 @@ int main() try {
         const auto fresh_for=amount("VLG_FRESH_FOR","0",0,1000000);
         const auto freeze_for=amount("VLG_FREEZE_FOR","0",0,1000000);
         const auto warm=amount("VLG_PATTERN_WARM","0",0,1000000);
+        const auto plan=env("VLG_PLAN_PATH","");
+        if(!plan.empty() && (count<=announce || fresh_for)) throw std::invalid_argument("invalid exact-count workload");
         const auto cycles=amount("VLG_PATTERN_CYCLES","0",0,1000000);
         if(bool(fresh_for)!=bool(freeze_for)) throw std::invalid_argument("supply both cycle widths");
         for(std::uint64_t i=0;!exit_requested && (!count || i<count);++i) {
@@ -102,9 +104,31 @@ int main() try {
             if(!replay) current=new_frame(epoch,i,Stage::failover);
             else current.stage=Stage::freeze;
             send(current,replay?"stale":"fresh");
-            std::cout.flush(); // killed processes cannot run destructors
-            if(i+1==announce) std::cerr<<"VLG_ACTIVE_SENDING"<<std::endl;
+            if(plan.empty()) std::cout.flush(); // active-kill scenarios need durable send records
+            if(i+1==announce) {
+                std::cout.flush(); std::cerr<<"VLG_ACTIVE_SENDING"<<std::endl;
+                if(!plan.empty()) {
+                    // Both processes start their measured phase at the same *real*
+                    // CLOCK_MONOTONIC deadline. Never synthesize acquisition times.
+                    const auto limit=std::chrono::steady_clock::now()+12s;
+                    std::uint64_t start_ns=0;
+                    while(!exit_requested && !start_ns && std::chrono::steady_clock::now()<limit) {
+                        std::ifstream in(plan); in>>start_ns;
+                        if(!start_ns) std::this_thread::sleep_for(2ms);
+                    }
+                    if(exit_requested) break;
+                    auto now=mono_ns();
+                    if(start_ns<=now || start_ns-now>5000000000ULL)
+                        throw std::runtime_error("missing, late or invalid common workload start");
+                    cadence=std::chrono::steady_clock::time_point(std::chrono::nanoseconds(start_ns))-interval;
+                }
+            }
             tick();
+        }
+        if(!plan.empty() && !exit_requested) {
+            std::cout.flush(); std::cerr<<"VLG_PLAN_COMPLETE"<<std::endl;
+            const auto limit=std::chrono::steady_clock::now()+10s;
+            while(!exit_requested && std::chrono::steady_clock::now()<limit) std::this_thread::sleep_for(5ms);
         }
     } else if (phase == "pressure") {
         const auto count = amount("VLG_COUNT","1000",1,1000000);

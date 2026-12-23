@@ -117,14 +117,26 @@ def run(args):
                 pattern=dict(VLG_PATTERN_WARM="60",VLG_FRESH_FOR="2",VLG_FREEZE_FOR="18",
                              VLG_PATTERN_CYCLES="5" if args.experiment=="flap" else "0")
                 if args.fault=="freeze" and args.experiment!="flap":pattern.update(VLG_FREEZE_FOR="100000")
+            if args.experiment=="neighbor":
+                common=out/"plan.start"
+                pattern.update(VLG_PLAN_PATH=str(common),VLG_COUNT=str(10+round(args.duration*50)))
             primary=sender("primary",1,VLG_ORIGIN_EPOCH="1" if args.matrix=="equal_epoch" else "8",**pattern)
             marker(primary,"VLG_ACTIVE_SENDING")
             if args.policy not in ("single","shared_fifo","per_route_isolated"):
                 backup=sender("backup",2,VLG_ORIGIN_EPOCH="1");marker(backup,"VLG_ACTIVE_SENDING")
             if args.experiment=="neighbor":
-                telemetry=sender("telemetry",10,2,VLG_RATE=str(args.telemetry_hz));marker(telemetry,"VLG_ACTIVE_SENDING")
+                telemetry=sender("telemetry",10,2,VLG_RATE=str(args.telemetry_hz),VLG_PLAN_PATH=str(common),
+                                 VLG_COUNT=str(10+round(args.duration*args.telemetry_hz)))
+                marker(telemetry,"VLG_ACTIVE_SENDING")
             manifest["observation_start_ns"]=NOW()
-            if args.matrix in ("both_down","expired_backup","emergency"):
+            if args.experiment=="neighbor":
+                start_ns=NOW()+150_000_000
+                tmp=out/"plan.pending";tmp.write_text(str(start_ns)+"\n");tmp.replace(common)
+                manifest["observation_start_ns"]=start_ns
+                marker(primary,"VLG_PLAN_COMPLETE",args.duration+12)
+                marker(telemetry,"VLG_PLAN_COMPLETE",args.duration+12)
+                pause(.25) # drain first, then terminate sources and gateway
+            elif args.matrix in ("both_down","expired_backup","emergency"):
                 pause(.2)
                 if args.matrix=="expired_backup":
                     manifest["backup_off_ns"]=signal_child(backup,signal.SIGTERM);pause(.4)
@@ -149,6 +161,10 @@ def run(args):
                 pause(args.duration)
             else:pause(args.duration)
             manifest["observation_end_ns"]=NOW()
+            if args.experiment=="neighbor":
+                # Receive/use can occur after the final send; the offered set is
+                # selected by sequence after the ten warm-up frames, not wall rounding.
+                manifest["planned_per_route"]={"1":round(50*args.duration),"2":round(args.telemetry_hz*args.duration)}
             for c in list(children.values()):
                 if c.role not in ("gateway","listener","router") and c.poll() is None:stop(c)
             pause(.22);stop(gw);pause(.10);stop(li);stop(rt)
@@ -236,6 +252,24 @@ def summarize(out):
     if mode=="equal_epoch" and {r["origin_epoch"] for r in f}!={1}:err.append("equal epoch condition not met")
     if m["experiment"]=="neighbor" and (not ps or not uses):err.append("empty critical observation window")
     if audit["consumers"]["fast"]["counts"].get("older_epoch",0):err.append("older backup epoch wrongly rejected")
+    if m["experiment"]=="neighbor":
+        offered={}
+        for route,role in ((1,"primary"),(2,"telemetry")):
+            with (out/(role+".csv")).open(newline="") as stream:records=[r for r in csv.DictReader(stream) if int(r["sequence"])>=10]
+            expect=m["planned_per_route"][str(route)]
+            if len(records)!=expect or [int(r["sequence"]) for r in records]!=list(range(10,10+expect)):
+                err.append(f"{role}: offered workload differs from plan")
+            offered[str(route)]=len(records)
+        core=[r for r in g if r["kind"]=="terminal" and r["origin_seq"]>=10]
+        actual=[r for r in u if r["origin_seq"]>=10]
+        forwarded=[r for r in core if r["outcome"]=="forwarded"]
+        exp=m["planned_per_route"]["1"]
+        mtr.update(offered=offered,critical_expected=exp,critical_forwarded=len(forwarded),critical_used=len(actual),
+                   critical_valid_delivery_ratio=len(actual)/exp,
+                   critical_queue_expiry_ratio=sum(r["outcome"]=="expired_in_queue" for r in core)/exp,
+                   critical_receive_expiry_ratio=sum(r["kind"]=="receive" and r["outcome"]=="expired" and r["origin_seq"]>=10 for r in g)/exp,
+                   critical_publish_age_p99_ms=percentile([(r["at_ns"]-r["captured_ns"])/1e6 for r in forwarded],.99),
+                   critical_use_age_p99_ms=percentile([(r["at_ns"]-r["captured_ns"])/1e6 for r in actual],.99))
     return {"schema":1,"errors":err,"metrics":mtr,"audit":audit}
 
 
