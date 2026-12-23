@@ -34,11 +34,10 @@ bool is_probe(const std::uint8_t* data, std::size_t size) {
     return size == Probe{}.size() && std::equal(probe_tag.begin(), probe_tag.end(), data);
 }
 
-Probe make_probe() {
+Probe make_probe(std::uint64_t token) {
     Probe bytes{};
     std::copy(probe_tag.begin(), probe_tag.end(), bytes.begin());
     // Same-host correlation only, not a security credential.
-    auto token = static_cast<std::uint64_t>(Clock::now().time_since_epoch().count());
     for (std::size_t i = bytes.size(); i > probe_tag.size(); --i) {
         bytes[i - 1] = static_cast<std::uint8_t>(token);
         token >>= 8;
@@ -198,7 +197,9 @@ private:
                     if ((remote && client!=0) || (!remote && client==0)) return false;
                     if (subscribe) {
                         peer_ = client;
-                        probe_ = make_probe();
+                        // Unique during this process lifetime even if adjacent
+                        // callbacks land on the same steady clock tick.
+                        probe_ = make_probe(++probe_serial_);
                     } else {
                         if(!peer_ || *peer_!=client) return true;
                         peer_.reset(); probe_={};
@@ -319,6 +320,7 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable ready_changed_;
     std::optional<vsomeip::client_t> peer_;
+    std::uint64_t probe_serial_{static_cast<std::uint64_t>(Clock::now().time_since_epoch().count())};
     Probe probe_{};
     bool ready_ = false;
     std::exception_ptr error_;
