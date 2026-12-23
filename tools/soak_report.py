@@ -48,7 +48,43 @@ def liveness_envelope(samples, start, end, pid):
             "min_observed_free_disk_mib":min(int(s["disk_free_bytes"]) for s in samples)/1024**2}
 
 
-def verify(out):
+class RecoveryWindows:
+    """A later fault cannot supply a missing use for an earlier recovery."""
+    def __init__(self, faults, swaps, start, end, require_clean=True):
+        self.periods=[]
+        actual=[s for s in swaps if s[1]!=s[2] and start<=s[0]<end]
+        expected=[]
+        for i,evt in enumerate(faults):
+            fault,resume=evt["fault_ns"],evt["recovery_start_ns"]
+            until=faults[i+1]["fault_ns"] if i+1<len(faults) else end
+            require(start<=fault<resume<until,"overlapping or reversed fault windows")
+            hand=[s for s in actual if fault<=s[0]<resume and s[1:3]==[1,2]]
+            back=[s for s in actual if resume<=s[0]<until and s[1:3]==[2,1]]
+            require(len(hand)==1 and len(back)==1,"missing/repeated source handover in its own window")
+            expected.extend([hand[0],back[0]])
+            self.periods.append(dict(kind=evt["case"],fault=fault,resume=resume,until=until,
+                                     hand=hand[0][0],back=back[0][0],backup=None,primary=None))
+        self.extra=[s for s in actual if s not in expected]
+        if require_clean:require(not self.extra,f"unplanned transitions in observation window: {self.extra[:8]}")
+
+    def use(self,source,dispatched,used):
+        require(dispatched<=used,"consumer timestamp predates its publish")
+        for p in self.periods:
+            if source==2 and p["backup"] is None and p["hand"]<=dispatched<=used<p["resume"]:
+                p["backup"]=used
+            if source==1 and p["primary"] is None and p["back"]<=dispatched<=used<p["until"]:
+                p["primary"]=used
+
+    def report(self):
+        result=[]
+        for i,p in enumerate(self.periods):
+            require(p["backup"] is not None and p["primary"] is not None,f"missing real consumer recovery for fault {i}")
+            result.append({"kind":p["kind"],"fault_to_accepted_backup_ms":(p["backup"]-p["fault"])/1e6,
+                           "resume_to_accepted_primary_ms":(p["primary"]-p["resume"])/1e6})
+        return result
+
+
+def verify(out,require_clean=True):
     out=Path(out);m=json.loads((out/"manifest.json").read_text())
     require(m["complete"],"incomplete real process run")
     actual=(m["observation_end_ns"]-m["observation_start_ns"])/1e9
@@ -89,35 +125,24 @@ def verify(out):
     require(not pending and sum(outcomes.values())==verdicts["accepted"],"missing terminal")
     forwarded=(r for r in rows(out/"gateway.routed.csv") if r["kind"]=="terminal" and r["outcome"]=="forwarded")
     f=next(forwarded,None);prev=None;delivered=0;used=0;accepted_ages=Counter()
-    backup_use=[None]*len(faults);primary_use=[None]*len(faults)
+    recovery=RecoveryWindows(faults,swaps,m["observation_start_ns"],m["observation_end_ns"],require_clean)
     for r in rows(out/"listener.routed.csv"):
         if r["kind"]=="delivery":
             require(prev is None,"delivery without previous use");oid=output_id(r)
             while f is not None and output_id(f)<oid:f=next(forwarded,None)
             require(f is not None and output_id(f)==oid and identity(f)==identity(r),"unpublished/duplicate delivery")
-            prev=(oid,identity(r));f=next(forwarded,None);delivered+=1
+            prev=(oid,identity(r));dispatch=f["at_ns"];f=next(forwarded,None);delivered+=1
         else:
             require(r["kind"]=="use" and prev==(output_id(r),identity(r)),"unmatched use");prev=None
             if r["outcome"]!="accepted":continue
             ns=r["at_ns"]-r["captured_ns"];require(0<=ns<200_000_000,"stale accepted use")
             accepted_ages[(ns+999)//1000]+=1;used+=1
-            for i,evt in enumerate(faults):
-                if evt["fault_ns"]<=r["at_ns"]<=evt["recovery_start_ns"] and r["source"]==2 and backup_use[i] is None:backup_use[i]=r["at_ns"]
-                if evt["recovery_start_ns"]<=r["at_ns"] and r["source"]==1 and primary_use[i] is None:primary_use[i]=r["at_ns"]
+            recovery.use(r["source"],dispatch,r["at_ns"])
     require(prev is None and delivered and used,"missing consumer activity")
-    per_fault=[]
-    for i,evt in enumerate(faults):
-        require(backup_use[i] is not None and primary_use[i] is not None,f"missing real consumer recovery for fault {i}")
-        handover=[s for s in swaps if evt["fault_ns"]<=s[0]<evt["recovery_start_ns"] and s[1:3]==[1,2]]
-        require(len(handover)==1,"missing/duplicate primary-to-backup transition")
-        until=faults[i+1]["fault_ns"] if i+1<len(faults) else m["observation_end_ns"]
-        restore=[s for s in swaps if evt["recovery_start_ns"]<=s[0]<until and s[1:3]==[2,1]]
-        require(len(restore)==1,"unexpected restore count")
-        per_fault.append({"kind":evt["case"],"fault_to_accepted_backup_ms":(backup_use[i]-evt["fault_ns"])/1e6,
-                          "resume_to_accepted_primary_ms":(primary_use[i]-evt["recovery_start_ns"])/1e6})
+    per_fault=recovery.report()
     with (out/"liveness.csv").open() as src:heart=list(csv.DictReader(src))
     envelope=liveness_envelope(heart,m["observation_start_ns"],m["observation_end_ns"],m["gateway_pid"])
-    return {"complete":True,"measured_seconds":actual,"faults":per_fault,"accepted":verdicts["accepted"],
+    return {"complete":True,"clean_fault_window":not recovery.extra,"unplanned_transitions":recovery.extra,"measured_seconds":actual,"faults":per_fault,"accepted":verdicts["accepted"],
            "received_by_source":dict(received),"offered_not_observed_by_source":dict(not_observed),"unconfirmed_prekill_intents":pending_offers,"terminal":dict(outcomes),
            "unaccounted_outcomes":len(pending),"max_pending":max_pending,"delivered":delivered,"accepted_uses":used,
            "publish_p99_ms_rounded_up_to_us":summarize_age(bins),"use_p99_ms_rounded_up_to_us":summarize_age(accepted_ages),
@@ -125,4 +150,7 @@ def verify(out):
            "gateway_mean_cpu_pct_one_core":m["resources"]["gateway"]["mean_cpu_pct_one_core"],"exporter":verify_exporter(out)}
 
 if __name__=="__main__":
-    p=argparse.ArgumentParser();p.add_argument("out",type=Path);print(json.dumps(verify(p.parse_args().out),indent=2))
+    p=argparse.ArgumentParser();p.add_argument("out",type=Path)
+    p.add_argument("--describe-unplanned",action="store_true",help="emit diagnostics even for extra switches; still exit nonzero for an unclean run")
+    args=p.parse_args();result=verify(args.out,require_clean=not args.describe_unplanned)
+    print(json.dumps(result,indent=2));raise SystemExit(0 if result["clean_fault_window"] else 3)
