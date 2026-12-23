@@ -10,7 +10,7 @@ target_include_directories(vlg_core INTERFACE "${PROJECT_SOURCE_DIR}/include")
 
 if(BUILD_TESTING)
   find_package(Threads REQUIRED)
-  foreach(name IN ITEMS freshness freshness_replay wire engine runtime config_json route_config scheduler failover routed_wire failover_engine position_guard capture_clock async_logger metrics)
+  foreach(name IN ITEMS freshness freshness_replay wire engine runtime config_json route_config scheduler failover routed_wire failover_engine position_guard capture_clock async_logger metrics cv_handoff)
     add_executable(vlg_${name}_test tests/${name}_test.cpp)
     target_link_libraries(vlg_${name}_test PRIVATE vlg_core)
     target_compile_options(vlg_${name}_test PRIVATE -Wall -Wextra -Wpedantic)
@@ -19,6 +19,7 @@ if(BUILD_TESTING)
   target_link_libraries(vlg_runtime_test PRIVATE Threads::Threads)
   target_link_libraries(vlg_async_logger_test PRIVATE Threads::Threads)
   target_link_libraries(vlg_metrics_test PRIVATE Threads::Threads)
+  target_link_libraries(vlg_cv_handoff_test PRIVATE Threads::Threads)
   # The portable policy library and its deterministic tests do not require
   # Linux networking (eventfd/accept4) or procfs descriptor handling.
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
