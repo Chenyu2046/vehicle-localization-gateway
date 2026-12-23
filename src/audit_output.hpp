@@ -16,11 +16,12 @@
 #include <unistd.h>
 
 namespace vlg_app {
-enum class CsvRecord { header,legacy,routed,transition,sync };
+enum class CsvRecord { header,legacy,routed,transition,sync,typed_header,typed };
 struct AuditRecord {
     CsvRecord type{};
     vlg::RoutedFrame frame{};
     std::uint64_t at{};
+    std::int32_t stamp_sec{};std::uint32_t stamp_nsec{};
     std::uint32_t from{},to{};
     std::array<char,24> kind{};
     std::array<char,48> reason{};
@@ -61,6 +62,11 @@ public:
             const auto& e=items[i];const auto& f=e.frame;
             if(e.type==CsvRecord::sync){sync=true;continue;}
             if(e.type==CsvRecord::header){text_+="kind,at_ns,epoch,sequence,captured_ns,decision,scenario\n";continue;}
+            if(e.type==CsvRecord::typed_header){text_+="kind,at_ns,stamp_sec,stamp_nanosec,captured_ns,decision\n";continue;}
+            if(e.type==CsvRecord::typed){
+                word(text_,e.kind.data());number(text_,e.at);number(text_,e.stamp_sec);number(text_,e.stamp_nsec);
+                number(text_,f.captured_ns);text_+=e.reason.data();text_+='\n';continue;
+            }
             if(e.type==CsvRecord::legacy){
                 word(text_,e.kind.data());number(text_,e.at);number(text_,f.origin.epoch);number(text_,f.origin.sequence);
                 number(text_,f.captured_ns);word(text_,e.reason.data());text_+=vlg::scenario(f.stage);text_+='\n';
@@ -88,7 +94,7 @@ private:
         int r;do{r=::fdatasync(fd);}while(r<0 && errno==EINTR);return r==0;
     }
     static void word(std::string& s,const char* value){s+=value;s+=',';}
-    static void number(std::string& s,std::uint64_t v,char delim=','){
+    template<class Integer> static void number(std::string& s,Integer v,char delim=','){
         char b[32];const auto end=std::to_chars(b,b+sizeof(b),v).ptr;s.append(b,end);s+=delim;
     }
     static bool write_all(int fd,std::string_view text,AuditQueue::Deadline deadline) {
