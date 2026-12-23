@@ -1,5 +1,5 @@
 #pragma once
-#include <vlg/wire.hpp>
+#include "audit_output.hpp"
 #include <atomic>
 #include <csignal>
 #include <cstdlib>
@@ -30,11 +30,16 @@ inline unsigned amount(const char* name, const char* fallback, unsigned low, uns
 inline vlg::Frame original_frame(const vlg::RoutedFrame& f) {
     return {{f.origin.epoch, f.origin.sequence, f.captured_ns, f.latitude, f.longitude, f.altitude_m}, f.stage};
 }
-inline std::mutex output;
-inline void header() { std::cout << "kind,at_ns,epoch,sequence,captured_ns,decision,scenario\n"; }
-inline void log(const char* kind, const vlg::Frame& f, const char* decision, std::uint64_t at = vlg::mono_ns()) {
-    std::lock_guard<std::mutex> l(output);
-    std::cout << kind << ',' << at << ',' << f.sample.epoch << ',' << f.sample.sequence << ','
-              << f.sample.captured_ns << ',' << decision << ',' << vlg::scenario(f.stage) << '\n';
+inline ProcessAudit& audit_stream(){
+    static ProcessAudit instance(amount("VLG_AUDIT_CAPACITY","16384",1,262144),amount("VLG_STRICT_AUDIT","0",0,1)!=0);
+    return instance;
+}
+inline void header(){AuditRecord r;r.type=CsvRecord::header;audit_stream().record(r);}
+inline void flush_logs(bool durable=false){if(!audit_stream().flush(durable))throw std::runtime_error("audit flush failed or strict run lost records");}
+inline void finish_logs(){if(!audit_stream().finish())throw std::runtime_error("incomplete audit at shutdown");}
+inline void log(const char* kind, const vlg::Frame& f, const char* decision, std::uint64_t at=vlg::mono_ns()){
+    AuditRecord r;r.type=CsvRecord::legacy;r.at=at;r.frame.origin={0,f.sample.epoch,f.sample.sequence};
+    r.frame.captured_ns=f.sample.captured_ns;r.frame.stage=f.stage;
+    AuditRecord::set(r.kind,kind);AuditRecord::set(r.reason,decision);audit_stream().record(r);
 }
 }

@@ -63,7 +63,7 @@ int main() try {
         if (env("VLG_HOLD_FOR_KILL","0")=="1" && !exit_requested) {
             // Only used by the local failure harness. Keep the original
             // process alive without publishing so it can be killed as-is.
-            std::cout << std::flush;
+            flush_logs(true); // audit queue + fdatasync(regular output) before SIGKILL marker
             std::cerr << "VLG_PHASE1_READY_TO_KILL" << std::endl;
             const auto end=std::chrono::steady_clock::now()+15s;
             while (!exit_requested && std::chrono::steady_clock::now()<end) {
@@ -108,9 +108,9 @@ int main() try {
             if(!replay) current=new_frame(epoch,i,Stage::failover);
             else current.stage=Stage::freeze;
             send(current,replay?"stale":"fresh");
-            if(plan.empty()) std::cout.flush(); // active-kill scenarios need durable send records
+            if(plan.empty()) flush_logs(); // active-kill scenarios need durable send records
             if(i+1==announce) {
-                std::cout.flush(); std::cerr<<"VLG_ACTIVE_SENDING"<<std::endl;
+                flush_logs(); std::cerr<<"VLG_ACTIVE_SENDING"<<std::endl;
                 if(!plan.empty()) {
                     // Both processes start their measured phase at the same *real*
                     // CLOCK_MONOTONIC deadline. Never synthesize acquisition times.
@@ -130,7 +130,7 @@ int main() try {
             tick();
         }
         if(!plan.empty() && !exit_requested) {
-            std::cout.flush(); std::cerr<<"VLG_PLAN_COMPLETE"<<std::endl;
+            flush_logs(); std::cerr<<"VLG_PLAN_COMPLETE"<<std::endl;
             const auto limit=std::chrono::steady_clock::now()+10s;
             while(!exit_requested && std::chrono::steady_clock::now()<limit) std::this_thread::sleep_for(5ms);
         }
@@ -143,6 +143,7 @@ int main() try {
     } else { throw std::invalid_argument("invalid VLG_PHASE"); }
     std::this_thread::sleep_for(100ms);
     provider.stop();
+    finish_logs();
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "provider: " << e.what() << '\n'; return 1;

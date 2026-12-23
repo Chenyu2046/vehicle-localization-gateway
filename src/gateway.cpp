@@ -76,7 +76,7 @@ int main(int argc, char** argv) try {
             std::this_thread::sleep_for(2ms);
         }
         runtime.stop();
-        audit.ledger.flush();
+        finish_logs(); // after ingress + scheduler join, before egress destruction
     }
     rclcpp::shutdown();
     return 0;

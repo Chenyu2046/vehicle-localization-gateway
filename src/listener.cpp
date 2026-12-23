@@ -43,7 +43,7 @@ int main(int argc, char** argv) try {
     executor.add_node(node);
     while (!exit_requested && rclcpp::ok()) executor.spin_once(std::chrono::milliseconds(10));
     executor.remove_node(node);
-    ledger.flush();
+    finish_logs();
     rclcpp::shutdown();
     return 0;
 } catch (const std::exception& e) {
