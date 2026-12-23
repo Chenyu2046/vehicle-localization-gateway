@@ -30,7 +30,7 @@ bool Ros2Egress::publish_frame(const vlg::RoutedFrame& f) {
         msg.data=c.type==vlg::FixType::vlg1_string?vlg::encode(original_frame(f)):vlg::encode_routed(f);
         c.fix->publish(msg);
     }
-    if(c.audit) {msg.data=vlg::encode_routed(f);c.audit->publish(msg);}
+    if(c.audit) auxiliary_.observe([&] { msg.data=vlg::encode_routed(f); c.audit->publish(msg); });
     return true;
 }
 void Ros2Egress::publish_health(const vlg::HealthSnapshot& s) {

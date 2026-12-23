@@ -74,11 +74,13 @@ int main(int argc, char** argv) try {
         if(port)http.start(static_cast<std::uint16_t>(port));
         SomeIpIngress ingress(table);
         GatewayRuntime runtime(ingress, egress, audit, table, mode == "gate");
+        const bool strict=amount("VLG_STRICT_AUDIT","0",0,1)!=0;
         runtime.start();
         std::cerr << "VLG_GATEWAY_STARTED" << std::endl;
         bool matched = false;
         while (!exit_requested && rclcpp::ok()) {
             runtime.check();
+            if(strict && egress.auxiliary_errors()) break;
             if (!matched && egress.matched_fix_readers(table.routes.front().route_id) >= readers &&
                 egress.matched_health_readers(table.routes.front().route_id) >= health_readers) {
                 matched = true;
@@ -89,6 +91,11 @@ int main(int argc, char** argv) try {
         runtime.stop();
         http.stop(); // never race HTTP scrapes with registry or logger destruction
         finish_logs(); // after ingress + scheduler join, before egress destruction
+        const auto auxiliary_errors=egress.auxiliary_errors();
+        if(auxiliary_errors) {
+            std::cerr<<"auxiliary VLG2 audit publication failures="<<auxiliary_errors<<'\n';
+            if(strict) throw std::runtime_error("auxiliary DDS audit incomplete");
+        }
     }
     rclcpp::shutdown();
     return 0;
