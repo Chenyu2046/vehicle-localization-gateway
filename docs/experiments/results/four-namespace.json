@@ -1,0 +1,79 @@
+{
+  "actual_network_namespaces": 4,
+  "consumers": {
+    "nav": {
+      "accepted_per_route": {
+        "1": 153
+      },
+      "counts": {
+        "accepted": 153
+      }
+    },
+    "telemetry": {
+      "accepted_per_route": {
+        "2": 91
+      },
+      "counts": {
+        "accepted": 91
+      }
+    }
+  },
+  "container_image": "sha256:ba93b892e0c51b2a6e9a5a3719a33966956556aea475657760e597c8c8cced91",
+  "docker_kill_command_and_wait_ms": 103.900149,
+  "integrity_passed": true,
+  "kill_request_to_accepted_backup_ms": 218.449302,
+  "last_primary_capture_to_detection_ms": 200.2363,
+  "routes": {
+    "1": {
+      "accepted": 224,
+      "publish_age_p99_ns": 6547553,
+      "received": 224,
+      "rejected": {},
+      "terminal": {
+        "forwarded": 153,
+        "standby_discarded": 71
+      },
+      "unaccounted_outcomes": 0
+    },
+    "2": {
+      "accepted": 425,
+      "publish_age_p99_ns": 5933662,
+      "received": 425,
+      "rejected": {},
+      "terminal": {
+        "forwarded": 91,
+        "rate_limited_discarded": 323,
+        "superseded": 11
+      },
+      "unaccounted_outcomes": 0
+    }
+  },
+  "scope": "one real Linux host, four isolated IPv6 Docker namespaces, UDP-SD/TCP, synthetic GNSS",
+  "sender_sha256": "3bcab29ff78bdb35d8a3a180cd6f96a4624782b170add16501dbdbacddee7c0f",
+  "source_receipts": {
+    "1:1": {
+      "attempts_without_confirmation": 0,
+      "journaled_attempts": 93,
+      "observed": 93,
+      "observed_without_sender_confirmation": 0,
+      "sent": 93,
+      "sent_not_observed": 0,
+      "unmatched_receives": 0
+    },
+    "1:2": {
+      "observed": 131,
+      "sent": 131,
+      "sent_not_observed": 0,
+      "unmatched_receives": 0
+    },
+    "2:10": {
+      "observed": 425,
+      "sent": 425,
+      "sent_not_observed": 0,
+      "unmatched_receives": 0
+    }
+  },
+  "telemetry_accepted_in_500ms_after_backup_use": 21,
+  "telemetry_accepted_in_500ms_before_kill": 21,
+  "three_sender_overlap_ms": 982.191483
+}

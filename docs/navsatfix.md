@@ -29,4 +29,4 @@ A real rclpy participant reads NavSatFix, VLG2 and health. One Linux amd64
 loopback run matched 5 primary and 4 backup fixes; minimum capture age was
 81.14 ms; maximum stamp-conversion difference from VLG2 was 0.002118 ms.
 These are example measurements, not thresholds or synchronized field results.
-The impossible 500 m step is tested separately with deterministic C++ inputs.
+The impossible 500 m step has both deterministic and full-stack A/B tests. Run `python3 tests/position_handover_test.py build` on the ROS-equipped host; the guard-off arm delivers the jumped position, whereas the guard-on arm must reject it and subsequently deliver normal fixes to an independent typed subscriber.
