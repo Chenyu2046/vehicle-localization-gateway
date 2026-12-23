@@ -92,9 +92,13 @@ int main() try {
         const auto announce=amount("VLG_ACTIVE_AFTER","10",1,100000);
         const auto fresh_for=amount("VLG_FRESH_FOR","0",0,1000000);
         const auto freeze_for=amount("VLG_FREEZE_FOR","0",0,1000000);
+        const auto warm=amount("VLG_PATTERN_WARM","0",0,1000000);
+        const auto cycles=amount("VLG_PATTERN_CYCLES","0",0,1000000);
         if(bool(fresh_for)!=bool(freeze_for)) throw std::invalid_argument("supply both cycle widths");
         for(std::uint64_t i=0;!exit_requested && (!count || i<count);++i) {
-            const bool replay=fresh_for && (i%(fresh_for+freeze_for)>=fresh_for);
+            const auto offset=i>=warm?i-warm:0;
+            const bool cycling=fresh_for && i>=warm && (!cycles || offset<std::uint64_t(cycles)*(fresh_for+freeze_for));
+            const bool replay=cycling && (offset%(fresh_for+freeze_for)>=fresh_for);
             if(!replay) current=new_frame(epoch,i,Stage::failover);
             else current.stage=Stage::freeze;
             send(current,replay?"stale":"fresh");
