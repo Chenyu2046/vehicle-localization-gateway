@@ -13,7 +13,7 @@ mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd)
 run() {
     docker run --rm --init --network none --shm-size 256m --cpus 2 --memory 4g \
-        --cap-drop ALL --security-opt no-new-privileges \
+        -e VLG_STRICT_AUDIT=1 --cap-drop ALL --security-opt no-new-privileges \
         --user "$(id -u):$(id -g)" --mount "type=bind,source=$out,target=/evidence" \
         "$image" python3 "$@"
 }
