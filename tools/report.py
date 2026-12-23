@@ -11,6 +11,11 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
+if __package__:
+    from .routed_report import audit_routes
+else:
+    from routed_report import audit_routes
+
 FIELDS = ['kind', 'at_ns', 'epoch', 'sequence', 'captured_ns', 'decision', 'scenario']
 KINDS = ('send', 'receive', 'forward', 'replace', 'drop', 'alert', 'fast', 'slow', 'fast_use', 'slow_use')
 TRUTH = {'stationary': 'fresh', 'freeze': 'stale', 'restart': 'fresh',
