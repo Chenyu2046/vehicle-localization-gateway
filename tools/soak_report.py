@@ -32,6 +32,22 @@ def summarize_age(bins):
         if seen>=need:return k/1000
     return None
 
+def liveness_envelope(samples, start, end, pid):
+    require(bool(samples) and all(int(s["gateway_pid"])==pid for s in samples),"gateway process changed")
+    times=[int(s["monotonic_ns"]) for s in samples]
+    require(times==sorted(set(times)) and start<=times[0]<=times[-1]<=end,"invalid liveness timeline")
+    gaps=[b-a for a,b in zip([start]+times,times+[end])]
+    # Sampling cadence is 5s; permit scheduler/fault handling stalls but reject
+    # evidence with a silent multi-minute hole. RSS is observational, not a leak proof.
+    require(max(gaps)<=20_000_000_000,"unobserved liveness gap exceeds 20 seconds")
+    require(len(times)>=max(1,(end-start)//10_000_000_000),"insufficient periodic liveness samples")
+    rss=[int(s["rss_kib"]) for s in samples]
+    require(min(rss)>0,"invalid gateway RSS")
+    return {"samples":len(times),"max_gap_seconds":max(gaps)/1e9,"first_rss_mib":rss[0]/1024,
+            "last_rss_mib":rss[-1]/1024,"sampled_rss_min_mib":min(rss)/1024,"sampled_rss_max_mib":max(rss)/1024,
+            "min_observed_free_disk_mib":min(int(s["disk_free_bytes"]) for s in samples)/1024**2}
+
+
 def verify(out):
     out=Path(out);m=json.loads((out/"manifest.json").read_text())
     require(m["complete"],"incomplete real process run")
@@ -40,6 +56,8 @@ def verify(out):
     faults=m["faults"];require(len(faults)==m["planned_faults"],"missing injection")
     require(all(v["exit_code"]==v["expected_exit_code"] for v in m["resources"].values()),"unexpected process exit")
     primary=sorted((p for p in out.glob("primary-*.csv") if not p.name.endswith(".offers.csv")),key=lambda p:int(p.stem.rsplit("-",1)[-1]))
+    if m.get("primary_offer_journals"):
+        require(all(p.with_suffix(".offers.csv").is_file() for p in primary),"missing required source intent journal")
     pending_offers={}
     streams={1:source_stream(primary,m["resources"],pending_offers),2:source_stream([out/"backup.csv"],m["resources"],pending_offers)}
     next_send={s:next(records,None) for s,records in streams.items()};not_observed=Counter()
@@ -98,12 +116,12 @@ def verify(out):
         per_fault.append({"kind":evt["case"],"fault_to_accepted_backup_ms":(backup_use[i]-evt["fault_ns"])/1e6,
                           "resume_to_accepted_primary_ms":(primary_use[i]-evt["recovery_start_ns"])/1e6})
     with (out/"liveness.csv").open() as src:heart=list(csv.DictReader(src))
-    require(bool(heart) and all(int(s["gateway_pid"])==m["gateway_pid"] for s in heart),"gateway process changed")
+    envelope=liveness_envelope(heart,m["observation_start_ns"],m["observation_end_ns"],m["gateway_pid"])
     return {"complete":True,"measured_seconds":actual,"faults":per_fault,"accepted":verdicts["accepted"],
            "received_by_source":dict(received),"offered_not_observed_by_source":dict(not_observed),"unconfirmed_prekill_intents":pending_offers,"terminal":dict(outcomes),
            "unaccounted_outcomes":len(pending),"max_pending":max_pending,"delivered":delivered,"accepted_uses":used,
            "publish_p99_ms_rounded_up_to_us":summarize_age(bins),"use_p99_ms_rounded_up_to_us":summarize_age(accepted_ages),
-           "max_publish_age_ms":max_age/1e6,"gateway_pid_samples":len(heart),"gateway_peak_rss_mib":m["resources"]["gateway"]["peak_rss_mib"],
+           "max_publish_age_ms":max_age/1e6,"gateway_pid_samples":len(heart),"liveness":envelope,"gateway_peak_rss_mib":m["resources"]["gateway"]["peak_rss_mib"],
            "gateway_mean_cpu_pct_one_core":m["resources"]["gateway"]["mean_cpu_pct_one_core"],"exporter":verify_exporter(out)}
 
 if __name__=="__main__":

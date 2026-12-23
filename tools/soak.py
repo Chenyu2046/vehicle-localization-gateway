@@ -31,7 +31,7 @@ def run(a):
     import hashlib
     bins={s:(a.bin_dir/("vlg_"+s)).resolve(strict=True) for s in ("provider","gateway","listener")}
     bins["router"]=router.resolve(strict=True)
-    m={"schema":1,"complete":False,"duration_s":a.seconds,"planned_faults":a.faults,"primary_hz":50,"backup_hz":10,
+    m={"schema":2,"complete":False,"primary_offer_journals":True,"duration_s":a.seconds,"planned_faults":a.faults,"primary_hz":50,"backup_hz":10,
        "faults":[],"clock":"same-host CLOCK_MONOTONIC","binary_sha256":{s:hashlib.sha256(p.read_bytes()).hexdigest() for s,p in bins.items()},
        "cpu_affinity":sorted(os.sched_getaffinity(0)),"scope":"synthetic sources; real local vSomeIP and Fast DDS; one gateway process"}
     save(out/"manifest.json",m);children=[];ending=set()

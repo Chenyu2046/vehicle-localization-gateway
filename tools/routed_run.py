@@ -72,7 +72,7 @@ def run(args):
          "RMW_IMPLEMENTATION":"rmw_fastrtps_cpp","ROS_LOG_DIR":str(out/"ros_logs"),
          "FASTRTPS_DEFAULT_PROFILES_FILE":str(ROOT/"deploy/fastdds-shm.xml")}
     env.pop("ROS_LOCALHOST_ONLY",None)
-    manifest={"experiment":args.experiment,"policy":args.policy,"fault":args.fault,"domain":args.domain,
+    manifest={"primary_offer_journal":args.experiment!="neighbor","experiment":args.experiment,"policy":args.policy,"fault":args.fault,"domain":args.domain,
               "locality":"same Linux kernel, synthetic sources, vSomeIP local, real Fast DDS",
               "matrix":args.matrix,"primary_hz":50,"telemetry_hz":args.telemetry_hz,"duration_s":args.duration,
               "binary_sha256":{n:hashlib.sha256(p.read_bytes()).hexdigest() for n,p in bins.items()},
@@ -209,6 +209,7 @@ def summarize(out):
     if (out/"backup.csv").exists():source_files[(1,2)]=out/"backup.csv"
     if (out/"telemetry.csv").exists():source_files[(2,10)]=out/"telemetry.csv"
     ji=out/"primary.offers.csv"
+    if m.get("primary_offer_journal") and not ji.is_file():raise ValueError("missing required source intent journal")
     j={(1,1):ji} if ji.is_file() else {}
     killed={(1,1)} if m.get("resources",{}).get("primary",{}).get("exit_code")==-9 else set()
     audit["source_coverage"],extra=compare_senders(out/"gateway.routed.csv",source_files,j,killed)
