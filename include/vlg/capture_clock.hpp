@@ -16,6 +16,21 @@ struct CaptureClock {
         auto b=duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
         return {static_cast<std::uint64_t>(a+(b-a)/2),wall};
     }
+    // Inverse mapping for a typed subscriber on the same steady-clock domain.
+    // Unsigned subtraction computes the full mathematical distance even when
+    // the signed Unix epochs straddle zero; never add beyond steady's range.
+    std::optional<std::uint64_t> to_steady(CaptureStamp stamp) const noexcept {
+        if(stamp.nanosec>=1000000000U)return {};
+        const std::int64_t wall=std::int64_t(stamp.sec)*1000000000+stamp.nanosec;
+        if(wall>=unix_ns){
+            auto delta=std::uint64_t(wall)-std::uint64_t(unix_ns);
+            if(delta>std::numeric_limits<std::uint64_t>::max()-steady)return {};
+            return steady+delta;
+        }
+        auto delta=std::uint64_t(unix_ns)-std::uint64_t(wall);
+        if(delta>steady)return {};
+        return steady-delta;
+    }
     std::optional<CaptureStamp> convert(std::uint64_t capture) const noexcept {
         const bool later=capture>=steady;
         const auto absolute=later?capture-steady:steady-capture;
