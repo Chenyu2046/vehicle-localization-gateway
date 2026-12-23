@@ -118,8 +118,13 @@ private:
         });
     }
     void publish(Context& ctx,RoutedFrame& f,std::uint64_t now) {
-        if(gated_ && (expired(ctx,f.captured_ns,now)||(ctx.last && f.captured_ns<ctx.last->captured_ns))) {
+        if(gated_ && expired(ctx,f.captured_ns,now)) {
             audit_.outcome(f,FrameOutcome::expired_in_queue,now); return;
+        }
+        // A newly active source can still trail the last published origin in time.
+        // Discard this handover candidate; do not call it a TTL expiry or restamp it.
+        if(gated_ && ctx.last && f.captured_ns<ctx.last->captured_ns) {
+            audit_.outcome(f,FrameOutcome::standby_discarded,now); return;
         }
         if(!ctx.limit.ready(now)) { audit_.outcome(f,FrameOutcome::rate_limited_discarded,now); return; }
         if(ctx.sequence==std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("route sequence exhausted");

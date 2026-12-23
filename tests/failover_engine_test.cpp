@@ -48,4 +48,19 @@ int main() {
         engine.step(714*ms); CHECK(s.health.back().state=="stale"&&s.health.back().active_source_id==0);
         engine.drain(800*ms); CHECK(s.accepted==s.finished);
     }
+    // Normal switchback with a lower source-capture timestamp: suppress the
+    // first candidate and preserve the timestamps of the next usable fix.
+    Sink s; RouteTable t; auto& r=t.routes[0]; r.failover.enabled=true;
+    r.failover.backup_min_hold_ms=0; r.failover.recover_window_ms=0; r.failover.recover_min_frames=1;
+    auto e=r.sources[0]; e.source_id=2; e.primary=false; r.sources.push_back(e);
+    GatewayEngine g(s,s,t);
+    g.accept(1,2,{{8,7,100*ms,0.,0.},Stage::failover},100*ms,100*ms);
+    g.step(100*ms);
+    g.accept(1,1,{{8,7,95*ms,0.,0.},Stage::failover},101*ms,101*ms);
+    g.step(101*ms);
+    CHECK(s.out.size()==1 && s.outcomes.back()==FrameOutcome::standby_discarded);
+    g.accept(1,1,{{8,8,110*ms,0.,0.},Stage::failover},111*ms,111*ms);
+    g.step(111*ms);
+    CHECK(s.out.size()==2 && s.out[1].captured_ns==110*ms && s.out[1].output_sequence==2);
+    CHECK(s.accepted==s.finished);
 }
