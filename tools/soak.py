@@ -63,7 +63,8 @@ def run(a):
             if p.poll() is None:signal_at(p,signal.SIGTERM)
             wait(lambda:p.poll() is not None,5)
         def source(epoch):
-            return start("primary-"+str(epoch),"provider",VLG_RATE="50",VLG_SOURCE_ID="1",VLG_ORIGIN_EPOCH=str(epoch),VLG_APP_NAME="vlg-primary")
+            return start("primary-"+str(epoch),"provider",VLG_RATE="50",VLG_SOURCE_ID="1",VLG_ORIGIN_EPOCH=str(epoch),VLG_APP_NAME="vlg-primary",
+                         VLG_OFFER_JOURNAL=str(out/("primary-"+str(epoch)+".offers.csv")))
         scraper=metrics_audit.Scraper(out,port,1)
         try:
             rt=start("router","router");marker(rt,"VLG_ROUTER_STARTED")

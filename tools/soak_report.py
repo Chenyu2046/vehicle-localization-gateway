@@ -4,26 +4,26 @@ import argparse,csv,json,math
 from collections import Counter
 from pathlib import Path
 if __package__:
-    from .routed_report import rows,identity,output_id,TERMINAL
+    from .routed_report import rows,identity,output_id,TERMINAL,source_attempts
     from .metrics_audit import verify as verify_exporter
 else:
-    from routed_report import rows,identity,output_id,TERMINAL
+    from routed_report import rows,identity,output_id,TERMINAL,source_attempts
     from metrics_audit import verify as verify_exporter
 
 def require(value,why):
     if not value:raise ValueError(why)
 
-def source_stream(paths):
+def source_stream(paths,resources,pending):
     # Each restart has a new epoch. The real local TCP/vSomeIP source sends
     # monotonically ordered acquisitions; this soak does not inject replays.
     last=None
     for path in paths:
-        with path.open(newline="") as f:
-            for r in csv.DictReader(f):
-                require(r["kind"]=="send","bad source CSV")
-                k=(int(r["epoch"]),int(r["sequence"]),int(r["captured_ns"]))
-                require(last is None or k>last,"source acquisition regressed")
-                last=k;yield k
+        journal=path.with_suffix(".offers.csv")
+        offer_tail=[]
+        for k,_ in source_attempts(path,journal if journal.exists() else None,resources[path.stem]["exit_code"]==-9,offer_tail):
+            require(last is None or k>last,"source acquisition regressed")
+            last=k;yield k
+        if offer_tail:pending[path.stem]=offer_tail
 
 def summarize_age(bins):
     count=sum(bins.values());need=math.ceil(.99*count);seen=0
@@ -39,8 +39,9 @@ def verify(out):
     require(actual>=m["duration_s"],"time window shorter than requested")
     faults=m["faults"];require(len(faults)==m["planned_faults"],"missing injection")
     require(all(v["exit_code"]==v["expected_exit_code"] for v in m["resources"].values()),"unexpected process exit")
-    primary=sorted(out.glob("primary-*.csv"),key=lambda p:int(p.stem.rsplit("-",1)[-1]))
-    streams={1:source_stream(primary),2:source_stream([out/"backup.csv"])}
+    primary=sorted((p for p in out.glob("primary-*.csv") if not p.name.endswith(".offers.csv")),key=lambda p:int(p.stem.rsplit("-",1)[-1]))
+    pending_offers={}
+    streams={1:source_stream(primary,m["resources"],pending_offers),2:source_stream([out/"backup.csv"],m["resources"],pending_offers)}
     next_send={s:next(records,None) for s,records in streams.items()};not_observed=Counter()
     pending=set();received=Counter();outcomes=Counter();verdicts=Counter();max_pending=0;last_id=None;last_capture=0
     swaps=[];bins=Counter();max_age=0
@@ -98,7 +99,7 @@ def verify(out):
     with (out/"liveness.csv").open() as src:heart=list(csv.DictReader(src))
     require(bool(heart) and all(int(s["gateway_pid"])==m["gateway_pid"] for s in heart),"gateway process changed")
     return {"complete":True,"measured_seconds":actual,"faults":per_fault,"accepted":verdicts["accepted"],
-           "received_by_source":dict(received),"sent_not_observed_by_source":dict(not_observed),"terminal":dict(outcomes),
+           "received_by_source":dict(received),"offered_not_observed_by_source":dict(not_observed),"unconfirmed_prekill_intents":pending_offers,"terminal":dict(outcomes),
            "unaccounted_outcomes":len(pending),"max_pending":max_pending,"delivered":delivered,"accepted_uses":used,
            "publish_p99_ms_rounded_up_to_us":summarize_age(bins),"use_p99_ms_rounded_up_to_us":summarize_age(accepted_ages),
            "max_publish_age_ms":max_age/1e6,"gateway_pid_samples":len(heart),"gateway_peak_rss_mib":m["resources"]["gateway"]["peak_rss_mib"],

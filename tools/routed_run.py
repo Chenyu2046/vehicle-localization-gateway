@@ -104,6 +104,7 @@ def run(args):
         def marker(c,msg,timeout=14):
             wait(lambda:msg in c.stderr.read_text(errors="replace"),timeout)
         def sender(name,source,route=1,**kwargs):
+            if args.experiment!="neighbor" and name=="primary":kwargs["VLG_OFFER_JOURNAL"]=str(out/"primary.offers.csv")
             return start(name,"provider",VLG_APP_NAME="vlg-"+name,VLG_SOURCE_ID=str(source),
                          VLG_ROUTE_ID=str(route),**kwargs)
         def signal_child(c,sig):
@@ -206,7 +207,10 @@ def summarize(out):
     source_files={(1,1):out/"primary.csv"}
     if (out/"backup.csv").exists():source_files[(1,2)]=out/"backup.csv"
     if (out/"telemetry.csv").exists():source_files[(2,10)]=out/"telemetry.csv"
-    audit["source_coverage"],extra=compare_senders(out/"gateway.routed.csv",source_files)
+    ji=out/"primary.offers.csv"
+    j={(1,1):ji} if ji.is_file() else {}
+    killed={(1,1)} if m.get("resources",{}).get("primary",{}).get("exit_code")==-9 else set()
+    audit["source_coverage"],extra=compare_senders(out/"gateway.routed.csv",source_files,j,killed)
     err=list(audit["errors"])
     if extra:err.append(f"{extra} received identities absent from sender records")
     if not m["complete"]:err.append("incomplete run")

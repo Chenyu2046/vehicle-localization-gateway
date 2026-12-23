@@ -102,20 +102,49 @@ def audit_routes(gateway, consumers, deadlines_ms):
 
 
 
-def compare_senders(gateway,sources):
-    """A network can lose an offered sample; a receiver cannot invent one.
-    Keep intentional replay multiplicity; do not conflate failover epochs."""
-    sends,seen=Counter(),Counter()
+def source_attempts(confirmed_path, journal_path, killed, pending):
+    """Yield (identity, confirmed). Only SIGKILL may leave ONE final pre-publish
+    intent unmatched, and it must follow the exact sequence of confirmations."""
+    def records(stream,kind):
+        for r in csv.DictReader(stream):
+            if r["kind"]!=kind:raise ValueError("unexpected sender record type")
+            yield (int(r["epoch"]),int(r["sequence"]),int(r["captured_ns"]),int(r["at_ns"]),r["stage" if kind=="offer" else "scenario"],r["decision"])
+    with Path(confirmed_path).open(newline="") as stream:
+        confirmations=records(stream,"send")
+        if journal_path is None:
+            for record in confirmations:yield record[:3],True
+            return
+        with Path(journal_path).open(newline="") as ji:
+            intents=records(ji,"offer")
+            for record in confirmations:
+                if next(intents,None)!=record:raise ValueError("confirmation does not match a prior offered record")
+                yield record[:3],True
+            last=next(intents,None)
+            if last is None:return
+            if not killed or next(intents,None) is not None:
+                raise ValueError("unresolved offers are not one terminal SIGKILL boundary")
+            pending.append(last[:3]);yield last[:3],False
+
+
+def compare_senders(gateway,sources,journals=None,killed=()):
+    """Conserve every observed identity against confirmed sends or one independently
+    journaled in-flight SIGKILL boundary. Never silently invent a confirmation."""
+    sends,offered,seen=Counter(),Counter(),Counter();journals=journals or {};pending={}
     for (route,source),path in sources.items():
-        with Path(path).open(newline="") as stream:
-            for r in csv.DictReader(stream):
-                if r["kind"]!="send":raise ValueError(f"{path}: not a sender row")
-                key=(route,source,int(r["epoch"]),int(r["sequence"]),int(r["captured_ns"]))
-                sends[key]+=1
+        tag=(route,source);pending[tag]=[]
+        for origin,confirmed in source_attempts(path,journals.get(tag),tag in killed,pending[tag]):
+            key=(route,source,*origin);offered[key]+=1
+            if confirmed:sends[key]+=1
     for r in rows(gateway):
         if r["kind"]=="receive":seen[identity(r)]+=1
+    extra=seen-offered
     summary={}
     for route,source in sources:
-        totals=[sum(n for k,n in counter.items() if k[:2]==(route,source)) for counter in (sends,seen,sends-seen,seen-sends)]
-        summary[f"{route}:{source}"]=dict(zip(("sent","observed","sent_not_observed","unmatched_receives"),totals))
-    return summary, sum((seen-sends).values())
+        tag=(route,source)
+        def total(count):return sum(n for k,n in count.items() if k[:2]==tag)
+        rec={"sent":total(sends),"observed":total(seen),"sent_not_observed":total(sends-seen),"unmatched_receives":total(extra)}
+        if tag in journals:
+            rec.update(journaled_attempts=total(offered),attempts_without_confirmation=len(pending[tag]),
+                       observed_without_sender_confirmation=total((seen&offered)-sends))
+        summary[f"{route}:{source}"]=rec
+    return summary,sum(extra.values())

@@ -1,6 +1,7 @@
 #include "app_support.hpp"
 #include "someip_binding.hpp"
 #include <vlg/someip.hpp>
+#include "offer_journal.hpp"
 #include <fstream>
 #include <thread>
 
@@ -34,10 +35,12 @@ int main() try {
     // Optional lab-only transport delay. Capture remains the real instant at
     // which the synthetic fix was created; never subtract time to fake age.
     const auto simulated_transit=std::chrono::milliseconds(amount("VLG_SIM_DELIVERY_DELAY_MS","0",0,2000));
+    OfferJournal offers(env("VLG_OFFER_JOURNAL",""));
     auto send = [&](const Frame& frame, const char* truth) {
         if(simulated_transit.count()) std::this_thread::sleep_for(simulated_transit);
         const auto body = encode(frame);
         const auto at = mono_ns();
+        offers.before_publish(frame,truth,at);
         provider.publish(std::vector<std::uint8_t>(body.begin(), body.end()));
         log("send", frame, truth, at);
     };
