@@ -33,3 +33,7 @@ python3 tools/soak_report.py endurance
 ```
 
 It keeps one gateway process, alternates an active process kill/restart with a fresh epoch and a pause/resume, scrapes the exporter, and records liveness/RSS throughout. It checks every admitted identity against its terminal result, uses timing only from the same kernel, and will not call a run successful if even one fault has no accepted backup use and restoration. Leave sufficient disk space for unmodified CSVs. Use the optional two-container `deploy/verify-network.sh` separately to exercise the real SOME/IP-SD + TCP wire path; latencies from the two topologies are not pooled.
+
+## Independently captured full-profile receipts
+
+The read-only command `python3 tools/qualification_digest.py CAPTURE` reruns all raw checks before emitting a compact result. Published receipts: [first local](results/local-five-original.json), [same-host candidate](results/local-five-candidate.json) and [quota-controlled hosted candidate](results/hosted-five-candidate.json). Full hosted [workflow / artifact](https://github.com/Chenyu2046/vehicle-localization-gateway/actions/runs/51418789353/artifacts/17700650274): its 35,625,217-byte ZIP had SHA-256 `93ce359f4329d0308dfc990c6ad3b718dfe685573b329ac86ade0af044d6aa10`. Offline replay on a second machine also passed. The runner verified cgroup v2, a CPU quota of 2 and a memory cap of 4,294,967,296 bytes. Its matched exporter delta was −0.019 ms. An independent eight-pair candidate follow-up missed the +2 ms gate; full and follow-up results are not pooled.
