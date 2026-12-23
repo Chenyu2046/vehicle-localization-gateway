@@ -1,5 +1,6 @@
 #pragma once
 #include <vlg/route_scheduler.hpp>
+#include <vlg/position_guard.hpp>
 #include <vlg/failover.hpp>
 #include <vlg/rate_limiter.hpp>
 #include <vlg/transport_iface.hpp>
@@ -31,6 +32,7 @@ class GatewayEngine {
         std::optional<FailoverArbiter> arbiter;
         std::map<std::uint32_t,FreshnessGate> gates;
         std::optional<RoutedFrame> last;
+        bool position_suspect{false};
         std::uint64_t sequence{0};
         std::optional<HealthKey> health;
     };
@@ -126,12 +128,17 @@ private:
         if(gated_ && ctx.last && f.captured_ns<ctx.last->captured_ns) {
             audit_.outcome(f,FrameOutcome::standby_discarded,now); return;
         }
+        if(ctx.config.failover.position_check_enabled && ctx.last && ctx.last->origin.source_id!=f.origin.source_id &&
+           !plausible_handover(*ctx.last,f,ctx.config.failover.max_speed_mps,ctx.config.failover.position_margin_m)) {
+            ctx.position_suspect=true;
+            audit_.outcome(f,FrameOutcome::position_inconsistent,now);return;
+        }
         if(!ctx.limit.ready(now)) { audit_.outcome(f,FrameOutcome::rate_limited_discarded,now); return; }
         if(ctx.sequence==std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("route sequence exhausted");
         f.output_sequence=++ctx.sequence;
         bool ok=false;
         try { ok=egress_.publish_frame(f); } catch(const std::exception&) { /* audited below */ }
-        if(ok) { ctx.last=f; ctx.limit.published(now); }
+        if(ok) { ctx.last=f; ctx.limit.published(now);ctx.position_suspect=false; }
         audit_.outcome(f,ok?FrameOutcome::forwarded:FrameOutcome::publish_failed,now);
     }
     void health(Context& ctx,std::uint64_t now) {
@@ -149,6 +156,7 @@ private:
                     expired(ctx,ctx.last->captured_ns,now)) s.state="stale";
             else s.state=arb.active()==ctx.primary?"valid":"degraded_backup";
         }
+        if(ctx.position_suspect && s.active_source_id) {s.state="stale";s.reason="position_inconsistent";}
         s.has_last_frame=ctx.last.has_value();
         if(ctx.last) s.last_frame=*ctx.last;
         HealthKey key{s.state,s.active_source_id,s.reason,ctx.arbiter?ctx.arbiter->active_epoch():gated_&&ctx.last?ctx.last->origin.epoch:0};
