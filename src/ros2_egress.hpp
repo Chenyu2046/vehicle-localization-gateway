@@ -1,6 +1,8 @@
 #pragma once
 #include <vlg/transport_iface.hpp>
 #include <vlg/route_config.hpp>
+#include <vlg/capture_clock.hpp>
+#include <sensor_msgs/msg/nav_sat_fix.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <map>
 #include <std_msgs/msg/string.hpp>
@@ -15,7 +17,9 @@ public:
     std::size_t matched_health_readers(std::uint32_t) const override;
 private:
     using Pub = rclcpp::Publisher<std_msgs::msg::String>::SharedPtr;
-    struct Channels {vlg::FixType type; Pub fix, health, audit;};
+    using Nav=sensor_msgs::msg::NavSatFix;
+    struct Channels {vlg::FixType type;std::string frame_id;Pub fix,health,audit;rclcpp::Publisher<Nav>::SharedPtr nav;};
+    vlg::CaptureClock clock_{vlg::CaptureClock::anchor()};
     std::map<std::uint32_t,Channels> routes_;
 };
 }
