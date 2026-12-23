@@ -11,6 +11,9 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <iostream>
+#include <set>
+#include <tuple>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -45,7 +48,17 @@ Probe make_probe() {
 
 class SomeIpEndpoint {
 public:
-    explicit SomeIpEndpoint(Role role) : role_(role) {}
+    SomeIpEndpoint(Role role, std::vector<SomeIpServiceBinding> bindings, SomeIpProviderOptions options, std::string name)
+        : role_(role), bindings_(std::move(bindings)), options_(std::move(options)), name_(std::move(name)) {
+        if (bindings_.empty() || name_.empty() || (role_==Role::provider && bindings_.size()!=1))
+            throw std::invalid_argument("invalid SOME/IP topology");
+        std::set<std::tuple<unsigned,unsigned,unsigned>> tuples;
+        for (const auto& b:bindings_) if (!b.route_id || !b.source_id || !b.service || !b.instance ||
+            !b.eventgroup || !(b.event&0x8000) || !tuples.emplace(b.service,b.instance,b.event).second)
+            throw std::invalid_argument("invalid or duplicate SOME/IP binding");
+        if (role_==Role::provider && options_.subscription_mode==SubscriptionMode::remote && !options_.expected_echo_client)
+            throw std::invalid_argument("remote readiness requires nonzero echo client");
+    }
 
     ~SomeIpEndpoint() {
         // Explicit stop() reports dispatch errors. Destructors cannot.
@@ -55,7 +68,7 @@ public:
         }
     }
 
-    void start(SomeIpReceiver::Handler handler = {}) {
+    void start(SomeIpReceiver::RoutedHandler handler = {}) {
         if (app_) {
             throw std::logic_error("SOME/IP endpoint start is single-use");
         }
@@ -66,7 +79,7 @@ public:
         if (!config || !std::filesystem::is_regular_file(config) || !std::ifstream(config).good()) {
             throw std::runtime_error("set VSOMEIP_CONFIGURATION to a readable JSON file");
         }
-        const auto name = role_ == Role::provider ? "vlg-provider" : "vlg-gateway";
+        const auto& name=name_;
         app_ = vsomeip::runtime::get()->create_application(name);
         if (!app_ || !app_->init()) {
             throw std::runtime_error(std::string("vSomeIP init failed: ") + name);
@@ -74,15 +87,16 @@ public:
         if (role_ == Role::provider) {
             configure_provider();
         } else {
-            configure_receiver(std::move(handler));
+            for(const auto& b:bindings_) configure_receiver(b,handler);
         }
         app_->register_state_handler([this](vsomeip::state_type_e state) {
             if (state != vsomeip::state_type_e::ST_REGISTERED) {
                 set_ready(false);
             } else if (role_ == Role::provider) {
-                app_->offer_service(service, instance, major, minor);
+                const auto& b=bindings_.front();
+                app_->offer_service(b.service,b.instance,b.major_version,b.minor_version);
             } else {
-                app_->request_service(service, instance, major, minor);
+                for(const auto& b:bindings_) app_->request_service(b.service,b.instance,b.major_version,b.minor_version);
             }
         });
         worker_ = std::thread([this] {
@@ -100,7 +114,7 @@ public:
         const auto deadline = Clock::now() + timeout;
         std::unique_lock<std::mutex> lock(mutex_);
         while (!ready_ && !error_ && Clock::now() < deadline) {
-            if (!peer_) {
+            if (role_!=Role::provider || !peer_.has_value()) {
                 ready_changed_.wait_until(lock, deadline);
                 continue;
             }
@@ -145,14 +159,16 @@ public:
             return;
         }
         app_->clear_all_handler();
-        if (role_ == Role::provider) {
-            app_->stop_offer_event(service, instance, event);
-            app_->stop_offer_service(service, instance, major, minor);
-        } else {
-            app_->unsubscribe(service, instance, group);
-            app_->release_event(service, instance, event);
-            app_->release_service(service, instance);
+        for(const auto& b:bindings_) {
+            if(role_==Role::provider) {
+                app_->stop_offer_event(b.service,b.instance,b.event);
+                app_->stop_offer_service(b.service,b.instance,b.major_version,b.minor_version);
+            } else {
+                app_->unsubscribe(b.service,b.instance,b.eventgroup);
+                app_->release_event(b.service,b.instance,b.event);
+            }
         }
+        if(role_==Role::receiver) for(const auto& b:bindings_) app_->release_service(b.service,b.instance);
         app_->stop();
         worker_.join();
         check_health();
@@ -162,50 +178,60 @@ private:
     void notify(const std::uint8_t* data, std::size_t size) {
         auto payload = vsomeip::runtime::get()->create_payload(data, static_cast<std::uint32_t>(size));
         // Force byte-identical replays through to the freshness policy.
-        app_->notify(service, instance, event, payload, true);
+        const auto& b=bindings_.front();
+        app_->notify(b.service,b.instance,b.event,payload,true);
     }
 
     void configure_provider() {
+        const auto b=bindings_.front();
         app_->register_subscription_handler(
-            service, instance, group,
+            b.service,b.instance,b.eventgroup,
             vsomeip::subscription_handler_sec_t{
                 [this](vsomeip::client_t client, const vsomeip_sec_client_t*, const std::string&, bool subscribe) {
                     std::lock_guard<std::mutex> lock(mutex_);
+                    const bool remote=options_.subscription_mode==SubscriptionMode::remote;
+                    if ((remote && client!=0) || (!remote && client==0)) return false;
                     if (subscribe) {
                         peer_ = client;
                         probe_ = make_probe();
                     } else {
-                        peer_.reset();
+                        peer_.reset(); probe_={};
                     }
                     ready_ = false;
                     ready_changed_.notify_all();
                     return true;
                 }});
         app_->register_message_handler(
-            service, instance, ready_method,
-            [this](const std::shared_ptr<vsomeip::message>& message) {
+            b.service,b.instance,ready_method,
+            [this,b](const std::shared_ptr<vsomeip::message>& message) {
                 if (!message || message->get_message_type() != vsomeip::message_type_e::MT_REQUEST_NO_RETURN ||
-                    message->get_interface_version() != major) {
+                    message->get_interface_version() != b.major_version ||
+                    (options_.require_reliable_echo && !message->is_reliable())) {
                     return;
                 }
                 const auto payload = message->get_payload();
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (peer_ == message->get_client() && payload && payload->get_length() == probe_.size() &&
+                const bool remote=options_.subscription_mode==SubscriptionMode::remote;
+                const bool client_ok=peer_.has_value() && (remote ? (*peer_==0 && message->get_client()==options_.expected_echo_client)
+                                                                : *peer_==message->get_client());
+                if (client_ok && payload && payload->get_length() == probe_.size() &&
                     payload->get_data() && std::equal(probe_.begin(), probe_.end(), payload->get_data())) {
+                    if(remote && !ready_) std::cerr << "VLG_REMOTE_ECHO subscriber=0 request_client=" << message->get_client() << " reliable=" << message->is_reliable() << " echo=match" << std::endl;
                     ready_ = true;
                     ready_changed_.notify_all();
                 }
             });
-        app_->offer_event(service, instance, event, {group}, vsomeip::event_type_e::ET_EVENT,
+        app_->offer_event(b.service,b.instance,b.event,{b.eventgroup}, vsomeip::event_type_e::ET_EVENT,
                           std::chrono::milliseconds::zero(), false, true, nullptr,
                           vsomeip::reliability_type_e::RT_RELIABLE);
     }
 
-    void configure_receiver(SomeIpReceiver::Handler handler) {
+    void configure_receiver(SomeIpServiceBinding b, SomeIpReceiver::RoutedHandler handler) {
         app_->register_message_handler(
-            service, instance, event,
-            [this, handler = std::move(handler)](const std::shared_ptr<vsomeip::message>& message) {
-                if (!message || message->get_message_type() != vsomeip::message_type_e::MT_NOTIFICATION) {
+            b.service,b.instance,b.event,
+            [this,b, handler = std::move(handler)](const std::shared_ptr<vsomeip::message>& message) {
+                const auto arrival=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
+                if (!message || message->get_message_type() != vsomeip::message_type_e::MT_NOTIFICATION || message->get_interface_version()!=b.major_version) {
                     return;
                 }
                 const auto payload = message->get_payload();
@@ -223,30 +249,30 @@ private:
                     const auto* data = payload->get_data();
                     if (is_probe(data, payload->get_length())) {
                         auto echo = vsomeip::runtime::get()->create_request(true);
-                        echo->set_service(service);
-                        echo->set_instance(instance);
+                        echo->set_service(b.service);
+                        echo->set_instance(b.instance);
                         echo->set_method(ready_method);
-                        echo->set_interface_version(major);
+                        echo->set_interface_version(b.major_version);
                         echo->set_message_type(vsomeip::message_type_e::MT_REQUEST_NO_RETURN);
                         echo->set_payload(payload);
                         app_->send(echo);
                         set_ready(true);
                         return;
                     }
-                    handler(std::vector<std::uint8_t>(data, data + payload->get_length()));
+                    handler(b,arrival,std::vector<std::uint8_t>(data, data + payload->get_length()));
                 } catch (...) {
                     fail(std::current_exception());
                 }
             });
         app_->register_availability_handler(
-            service, instance, [this](vsomeip::service_t, vsomeip::instance_t, bool available) {
+            b.service,b.instance, [this](vsomeip::service_t, vsomeip::instance_t, bool available) {
                 if (!available) {
                     set_ready(false);
                 }
-            }, major, minor);
-        app_->request_event(service, instance, event, {group}, vsomeip::event_type_e::ET_EVENT,
+            },b.major_version,b.minor_version);
+        app_->request_event(b.service,b.instance,b.event,{b.eventgroup}, vsomeip::event_type_e::ET_EVENT,
                             vsomeip::reliability_type_e::RT_RELIABLE);
-        app_->subscribe(service, instance, group, major, event);
+        app_->subscribe(b.service,b.instance,b.eventgroup,b.major_version,b.event);
     }
 
     void require_started() const {
@@ -273,6 +299,9 @@ private:
     }
 
     const Role role_;
+    std::vector<SomeIpServiceBinding> bindings_;
+    SomeIpProviderOptions options_;
+    std::string name_;
     std::shared_ptr<vsomeip::application> app_;
     std::thread worker_;
     mutable std::mutex mutex_;
@@ -284,7 +313,12 @@ private:
 };
 } // namespace detail
 
-SomeIpProvider::SomeIpProvider() : endpoint_(std::make_unique<detail::SomeIpEndpoint>(detail::Role::provider)) {}
+SomeIpServiceBinding default_binding() {
+    return {1,1,detail::service,detail::instance,detail::event,detail::group,detail::major,detail::minor};
+}
+SomeIpProvider::SomeIpProvider() : SomeIpProvider(SomeIpProviderOptions{}) {}
+SomeIpProvider::SomeIpProvider(SomeIpProviderOptions o)
+    : endpoint_(std::make_unique<detail::SomeIpEndpoint>(detail::Role::provider,std::vector<SomeIpServiceBinding>{o.binding},o,o.application_name)) {}
 SomeIpProvider::~SomeIpProvider() = default;
 void SomeIpProvider::start() { endpoint_->start(); }
 bool SomeIpProvider::wait_ready(std::chrono::milliseconds timeout) { return endpoint_->wait_ready(timeout); }
@@ -292,9 +326,15 @@ void SomeIpProvider::check_health() const { endpoint_->check_health(); }
 void SomeIpProvider::publish(const std::vector<std::uint8_t>& bytes) { endpoint_->publish(bytes); }
 void SomeIpProvider::stop() { endpoint_->stop(); }
 
-SomeIpReceiver::SomeIpReceiver() : endpoint_(std::make_unique<detail::SomeIpEndpoint>(detail::Role::receiver)) {}
+SomeIpReceiver::SomeIpReceiver() : SomeIpReceiver({default_binding()}) {}
+SomeIpReceiver::SomeIpReceiver(std::vector<SomeIpServiceBinding> b,std::string name)
+    : endpoint_(std::make_unique<detail::SomeIpEndpoint>(detail::Role::receiver,std::move(b),SomeIpProviderOptions{},std::move(name))) {}
 SomeIpReceiver::~SomeIpReceiver() = default;
-void SomeIpReceiver::start(Handler handler) { endpoint_->start(std::move(handler)); }
+void SomeIpReceiver::start(Handler handler) {
+    if(!handler) throw std::invalid_argument("missing receiver");
+    start_routed([cb=std::move(handler)](const auto&,std::uint64_t,const auto& bytes){cb(bytes);});
+}
+void SomeIpReceiver::start_routed(RoutedHandler handler) { endpoint_->start(std::move(handler)); }
 bool SomeIpReceiver::wait_ready(std::chrono::milliseconds timeout) { return endpoint_->wait_ready(timeout); }
 void SomeIpReceiver::check_health() const { endpoint_->check_health(); }
 void SomeIpReceiver::stop() { endpoint_->stop(); }
