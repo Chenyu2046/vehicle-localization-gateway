@@ -31,3 +31,12 @@ run tools/benchmark.py --scenario pressure --axis slow-depth --rate 1000 --count
 # Rebuild the verdict from the actual raw rows and resource preflight.
 run tools/audit_suite.py /evidence > "$out/audit-suite.json"
 echo "PASS: independent audit rechecked all five batches, cgroup limits and DDS health"
+
+# Real routed endpoints and consumers; each experiment persists independent
+# raw ledgers. Fail fast, while retaining any previous raw samples for diagnosis.
+for arm in single dual; do
+    run tools/routed_run.py --bin-dir build --experiment kill --policy "$arm" --duration 1.5 --out "/evidence/ha-kill-$arm"
+done
+for arm in immediate hysteresis; do
+    run tools/routed_run.py --bin-dir build --experiment flap --policy "$arm" --duration 4.5 --out "/evidence/ha-flap-$arm"
+done
