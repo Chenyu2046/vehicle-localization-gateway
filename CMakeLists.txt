@@ -9,7 +9,7 @@ add_library(vlg_core INTERFACE)
 target_include_directories(vlg_core INTERFACE "${PROJECT_SOURCE_DIR}/include")
 
 if(BUILD_TESTING)
-  foreach(name IN ITEMS freshness freshness_replay wire)
+  foreach(name IN ITEMS freshness freshness_replay wire engine)
     add_executable(vlg_${name}_test tests/${name}_test.cpp)
     target_link_libraries(vlg_${name}_test PRIVATE vlg_core)
     target_compile_options(vlg_${name}_test PRIVATE -Wall -Wextra -Wpedantic)
