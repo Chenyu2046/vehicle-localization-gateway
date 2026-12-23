@@ -1,7 +1,7 @@
 name: Optional standard SOME-IP plus ROS 2 verification
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "feat/gateway-architecture-*"]
     paths:
       - 'src/**'
       - 'include/**'
