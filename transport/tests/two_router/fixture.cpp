@@ -3,7 +3,6 @@
 // This test sender demands that case AND an echo from the fixed gateway on TCP.
 #include <vsomeip/vsomeip.hpp>
 #include "deployment.hpp"
-#include "gnss_workload.hpp"
 
 #include <net/if.h>
 #include <unistd.h>
@@ -49,13 +48,7 @@ void configure(bool gateway) {
     }
 }
 
-enum class Payload { binary, gnss };
-
-int send_epoch(std::uint8_t epoch, Payload payload_type) {
-    const bool gnss = payload_type == Payload::gnss;
-    const auto replay_path = gnss ? vlg_app::env("VLG_REPLAY_FILE", "/evidence/replay.vlg") : "";
-    const auto rate = gnss ? vlg_app::amount("VLG_RATE", "50", 1, 20000) : 50U;
-    if (gnss) vlg_app::signals();
+int send_epoch(std::uint8_t epoch) {
     auto app = vsomeip::runtime::get()->create_application("vlg-provider");
     if (!app || !app->init() || !app->is_routing()) {
         throw std::runtime_error("fixture must host its own router");
@@ -103,7 +96,7 @@ int send_epoch(std::uint8_t epoch, Payload payload_type) {
         app->notify(service, instance, event, vsomeip::runtime::get()->create_payload(bytes), true);
     };
     std::thread worker([&] { app->start(); });
-    (gnss ? std::cerr : std::cout) << "started" << std::endl;
+    std::cout << "started" << std::endl;
     const auto until = Clock::now() + 7s;
     std::unique_lock<std::mutex> lock(mutex);
     while (!confirmed && Clock::now() < until) {
@@ -123,22 +116,9 @@ int send_epoch(std::uint8_t epoch, Payload payload_type) {
     if (ok) {
         std::cerr << "vSomeIP observed: subscriber=0 request_client=0x4501 reliable=1 echo=match\n";
         try {
-            if (gnss) {
-                vlg_app::header();
-                const auto emit = [&](const vlg::Frame& frame, const char* truth) {
-                    const auto body = vlg::encode(frame);
-                    const auto at = vlg::mono_ns();
-                    notify(Bytes(body.begin(), body.end()));
-                    vlg_app::log("send", frame, truth, at);
-                };
-                vlg::wire_fixture::gnss_workload(epoch, replay_path, std::chrono::microseconds(1000000U / rate), emit);
-                std::cout << std::flush;
-                std::this_thread::sleep_for(100ms);
-            } else {
-                for (std::uint8_t seq : Bytes{0, 1, 1}) notify({0, 0x80, 0xff, epoch, seq});
-                std::cout << "sent" << std::endl;
-                std::getline(std::cin, command);
-            }
+            for (std::uint8_t seq : Bytes{0,1,1}) notify({0,0x80,0xff,epoch,seq});
+            std::cout<<"sent"<<std::endl;
+            std::getline(std::cin,command);
         } catch (...) {
             workload_error = std::current_exception();
         }
@@ -151,7 +131,7 @@ int send_epoch(std::uint8_t epoch, Payload payload_type) {
     app->stop();
     worker.join();
     if (workload_error) std::rethrow_exception(workload_error);
-    return ok && (gnss || command == "stop") ? 0 : 1;
+    return ok && command == "stop" ? 0 : 1;
 }
 } // namespace
 
@@ -163,18 +143,9 @@ int main(int argc, char** argv) try {
         execl("/receiver", "receiver", "receive", static_cast<char*>(nullptr));
         throw std::runtime_error("receiver exec failed");
     }
-    if (role == "gnss-gateway") {
-        configure(true);
-        execl("/opt/vlg/build/vlg_gateway", "vlg_gateway", static_cast<char*>(nullptr));
-        throw std::runtime_error("gnss gateway exec failed");
-    }
-    if (role == "gnss-first" || role == "gnss-second") {
-        configure(false);
-        return send_epoch(role == "gnss-first" ? 1 : 2, Payload::gnss);
-    }
     if (role != "first" && role != "second") return 2;
     configure(false);
-    return send_epoch(role == "first" ? 1 : 2, Payload::binary);
+    return send_epoch(role == "first" ? 1 : 2);
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;
