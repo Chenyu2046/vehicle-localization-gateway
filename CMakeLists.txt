@@ -10,7 +10,7 @@ target_include_directories(vlg_core INTERFACE "${PROJECT_SOURCE_DIR}/include")
 
 if(BUILD_TESTING)
   find_package(Threads REQUIRED)
-  foreach(name IN ITEMS freshness freshness_replay wire engine runtime config_json route_config scheduler failover routed_wire failover_engine position_guard capture_clock async_logger metrics cv_handoff typed_fix_gate auxiliary_publish)
+  foreach(name IN ITEMS freshness freshness_replay wire engine runtime config_json route_config scheduler failover routed_wire failover_engine position_guard capture_clock async_logger metrics cv_handoff typed_fix_gate auxiliary_publish schedule_invariants)
     add_executable(vlg_${name}_test tests/${name}_test.cpp)
     target_link_libraries(vlg_${name}_test PRIVATE vlg_core)
     target_compile_options(vlg_${name}_test PRIVATE -Wall -Wextra -Wpedantic)
