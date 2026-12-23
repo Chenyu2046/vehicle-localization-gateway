@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "candidate": "precomputed-exporter-v1",
+  "reason": "Cold-build all five experiments with verified CPU and memory quotas; retain the first hosted result regardless of the paired margin.",
+  "command": "bash deploy/verify-architecture.sh architecture-full full"
+}

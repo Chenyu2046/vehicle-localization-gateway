@@ -1,0 +1,38 @@
+name: Full architecture qualification on constrained Docker
+on:
+  workflow_dispatch:
+  push:
+    branches: ["feat/gateway-architecture-*"]
+    paths:
+      - ".github/workflows/qualification.yml"
+      - "deploy/qualification-release.json"
+permissions:
+  contents: read
+concurrency:
+  # Do not cancel a long qualification just because a documentation commit lands.
+  group: vlg-qualification-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  five-experiments:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build and test the production image
+        run: docker build --build-arg JOBS=2 -f deploy/Dockerfile -t vlg:local .
+      - name: Run the unmodified full user entry point, including the performance margin
+        run: bash deploy/verify-architecture.sh architecture-full full
+      - name: Verify raw integrity separately even if the performance margin missed
+        if: ${{ !cancelled() && hashFiles('architecture-full/run/qualification-summary.json') != '' }}
+        run: python3 tools/qualification.py --out architecture-full/run --replay
+      - name: Preserve the actual quota, logs, traces and binary/config fingerprints
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: full-architecture-${{ github.run_id }}-${{ github.run_attempt }}
+          path: architecture-full/
+          compression-level: 5
+          retention-days: 7
+          if-no-files-found: warn
