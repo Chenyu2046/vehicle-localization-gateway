@@ -99,3 +99,23 @@ def audit_routes(gateway, consumers, deadlines_ms):
                            "terminal":dict(outcomes[route]),"rejected":dict(rejects[route]),
                            "unaccounted_outcomes":unmatched,"publish_age_p99_ns":percentile(ages[route],0.99)}
     return {"routes":out,"consumers":used,"transitions":transitions,"error_count":len(errors),"errors":errors[:100]}
+
+
+
+def compare_senders(gateway,sources):
+    """A network can lose an offered sample; a receiver cannot invent one.
+    Keep intentional replay multiplicity; do not conflate failover epochs."""
+    sends,seen=Counter(),Counter()
+    for (route,source),path in sources.items():
+        with Path(path).open(newline="") as stream:
+            for r in csv.DictReader(stream):
+                if r["kind"]!="send":raise ValueError(f"{path}: not a sender row")
+                key=(route,source,int(r["epoch"]),int(r["sequence"]),int(r["captured_ns"]))
+                sends[key]+=1
+    for r in rows(gateway):
+        if r["kind"]=="receive":seen[identity(r)]+=1
+    summary={}
+    for route,source in sources:
+        totals=[sum(n for k,n in counter.items() if k[:2]==(route,source)) for counter in (sends,seen,sends-seen,seen-sends)]
+        summary[f"{route}:{source}"]=dict(zip(("sent","observed","sent_not_observed","unmatched_receives"),totals))
+    return summary, sum((seen-sends).values())

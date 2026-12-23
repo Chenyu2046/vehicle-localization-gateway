@@ -12,11 +12,11 @@ from pathlib import Path
 
 if __package__:
     from .report import audit_routes
-    from .routed_report import rows, percentile
+    from .routed_report import rows, percentile, compare_senders
     from .run import Child, ROOT, NOW
 else:
     from report import audit_routes
-    from routed_report import rows, percentile
+    from routed_report import rows, percentile, compare_senders
     from run import Child, ROOT, NOW
 
 
@@ -192,7 +192,12 @@ def summarize(out):
     m=json.loads((out/"manifest.json").read_text());s=json.loads((out/"routes.json").read_text())
     cfg={r["route_id"]:r["deadline_ms"] for r in s["routes"]}
     audit=audit_routes(out/"gateway.routed.csv",{"fast":out/"listener.routed.csv"},cfg)
+    source_files={(1,1):out/"primary.csv"}
+    if (out/"backup.csv").exists():source_files[(1,2)]=out/"backup.csv"
+    if (out/"telemetry.csv").exists():source_files[(2,10)]=out/"telemetry.csv"
+    audit["source_coverage"],extra=compare_senders(out/"gateway.routed.csv",source_files)
     err=list(audit["errors"])
+    if extra:err.append(f"{extra} received identities absent from sender records")
     if not m["complete"]:err.append("incomplete run")
     g=[r for r in rows(out/"gateway.routed.csv") if r["route"]==1]
     u=[r for r in rows(out/"listener.routed.csv") if r["kind"]=="use" and r["outcome"]=="accepted"]
