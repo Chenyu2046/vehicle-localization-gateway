@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "gateway_epoch": 1,
+  "scheduler": {
+    "mode": "per_route_isolated",
+    "tick_ms": 2,
+    "critical_burst_budget": 4
+  },
+  "routes": [
+    {
+      "route_id": 1,
+      "name": "gnss_primary_nav",
+      "priority": "critical",
+      "deadline_ms": 200,
+      "rate_limit_hz": 0,
+      "sources": [
+        {
+          "source_id": 1,
+          "role": "primary",
+          "someip": { "service": 100, "instance": 50, "event": 40000, "eventgroup": 10, "major": 1, "minor": 0 }
+        },
+        {
+          "source_id": 2,
+          "role": "backup",
+          "someip": { "service": 100, "instance": 51, "event": 40000, "eventgroup": 10, "major": 1, "minor": 0 }
+        }
+      ],
+      "failover": {
+        "enabled": true,
+        "recover_min_frames": 5,
+        "recover_window_ms": 300,
+        "recover_max_gap_ms": 60,
+        "backup_min_hold_ms": 1000,
+        "position_check_enabled": false,
+        "max_speed_mps": 60.0,
+        "position_margin_m": 25.0
+      },
+      "egress": {
+        "fix_topic": "/vehicle/gnss/fix",
+        "fix_type": "navsatfix",
+        "frame_id": "gnss_antenna",
+        "health_topic": "/vehicle/gnss/health",
+        "audit_topic": "/vlg/fix"
+      }
+    },
+    {
+      "route_id": 2,
+      "name": "high_rate_telemetry",
+      "priority": "normal",
+      "deadline_ms": 200,
+      "rate_limit_hz": 50,
+      "sources": [
+        {
+          "source_id": 10,
+          "role": "primary",
+          "someip": { "service": 101, "instance": 50, "event": 40001, "eventgroup": 11, "major": 1, "minor": 0 }
+        }
+      ],
+      "failover": { "enabled": false },
+      "egress": {
+        "fix_topic": "/vehicle/telemetry/fix",
+        "fix_type": "vlg2_string",
+        "health_topic": "/vehicle/telemetry/health",
+        "audit_topic": ""
+      }
+    }
+  ]
+}

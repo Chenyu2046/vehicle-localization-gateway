@@ -29,7 +29,7 @@ COPY src/ src/
 COPY transport/ transport/
 COPY tests/ tests/
 COPY tools/ tools/
-COPY deploy/fastdds-shm.xml deploy/
+COPY deploy/fastdds-shm.xml deploy/routes.example.json deploy/
 ENV PYTHONDONTWRITEBYTECODE=1
 RUN source /opt/ros/humble/setup.bash \
  && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVLG_FULL_STACK=ON \
