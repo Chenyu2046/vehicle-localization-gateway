@@ -1,7 +1,7 @@
 #include "app_support.hpp"
 #include "ros2_egress.hpp"
 #include <vlg/gateway_engine.hpp>
-#include <vlg/someip.hpp>
+#include "someip_ingress.hpp"
 #include <condition_variable>
 #include <exception>
 #include <thread>
@@ -24,21 +24,21 @@ class CsvAudit final : public IAuditSink {
 
 class GatewayRuntime {
 public:
-    GatewayRuntime(IEgress& e, IAuditSink& a, std::uint64_t ttl, bool gated)
-        : engine_(e, a, ttl, gated) {}
+    GatewayRuntime(IIngress& ingress, IEgress& e, IAuditSink& a, std::uint64_t ttl, bool gated)
+        : engine_(e, a, ttl, gated), ingress_(ingress) {}
     ~GatewayRuntime() {
         try { stop(); } catch (...) { /* explicit stop reports errors */ }
     }
     void start() {
         engine_.step(mono_ns()); // publish retained waiting state before enabling callbacks
-        ingress_.start([this](const std::vector<std::uint8_t>& bytes) {
-            const auto arrival = mono_ns(); // before parsing and lock contention
+        ingress_.start([this](const IngressPacket& packet) {
+            const auto& bytes = packet.payload;
             if (stopping_.load() || bytes.empty() || bytes.size() > 192) return;
             auto f = decode({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
             if (!f) return;
             std::lock_guard<std::mutex> g(mu_);
             if (!stopping_.load()) {
-                engine_.accept(*f, arrival, mono_ns());
+                engine_.accept(*f, packet.arrival_ns, mono_ns());
                 cv_.notify_one();
             }
         });
@@ -77,7 +77,7 @@ public:
     }
 private:
     GatewayEngine engine_;
-    SomeIpReceiver ingress_;
+    IIngress& ingress_;
     std::mutex mu_;
     std::condition_variable cv_;
     std::atomic<bool> stopping_{false};
@@ -100,7 +100,8 @@ int main(int argc, char** argv) try {
         auto node = std::make_shared<rclcpp::Node>("vlg_gateway");
         Ros2Egress egress(node);
         CsvAudit audit;
-        GatewayRuntime runtime(egress, audit, ttl, mode == "gate");
+        SomeIpIngress ingress;
+        GatewayRuntime runtime(ingress, egress, audit, ttl, mode == "gate");
         runtime.start();
         std::cerr << "VLG_GATEWAY_STARTED" << std::endl;
         bool matched = false;
