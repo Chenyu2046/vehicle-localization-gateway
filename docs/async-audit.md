@@ -17,7 +17,9 @@ serializes producers (this is **not** a lock-free logger).
 CSV, not just exit status. The forced phase-1 kill sends the marker only
 after the last 55 source records pass the writer fence and regular files
 are synced. An unexpected mid-stream kill can lose unflushed events;
-live-kill lab sources fence after each frame for this reason.
+a fence **after** sending does not close the window between transport acceptance and the source writing its receipt.
+
+The live-kill runner therefore enables `VLG_OFFER_JOURNAL`: it fsyncs an identity-bearing offer *before* each transport handoff and writes the normal `send` confirmation *after* it returns. On an actual SIGKILL, a matching ordered prefix may leave at most one last offered-but-unconfirmed identity. The auditor checks whether that exact identity appeared downstream and records it separately; it never equates an offer with a successful send. A missing journal, missing prefix record or extra tail fails closed. `tests/crash_boundary.py` holds the real transport at this exact window for a two-frame regression. The extra durability cost is for fault experiments; normal sources do not fence every offer by default.
 
 Termination stops ingress, settles pending slots, joins publishing, then
 drains the writer with a three-second budget before destroying DDS. Fences
