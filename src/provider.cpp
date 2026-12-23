@@ -84,6 +84,24 @@ int main() try {
             }
             tick();
         }
+    } else if(phase=="live") {
+        // Continue emitting AFTER the marker: the supervisor kills an active sender,
+        // not a fixture sleeping after its final packet. 0 means run until stopped.
+        const auto count=amount("VLG_COUNT","0",0,10000000);
+        const auto epoch=amount("VLG_ORIGIN_EPOCH","1",1,UINT32_MAX);
+        const auto announce=amount("VLG_ACTIVE_AFTER","10",1,100000);
+        const auto fresh_for=amount("VLG_FRESH_FOR","0",0,1000000);
+        const auto freeze_for=amount("VLG_FREEZE_FOR","0",0,1000000);
+        if(bool(fresh_for)!=bool(freeze_for)) throw std::invalid_argument("supply both cycle widths");
+        for(std::uint64_t i=0;!exit_requested && (!count || i<count);++i) {
+            const bool replay=fresh_for && (i%(fresh_for+freeze_for)>=fresh_for);
+            if(!replay) current=new_frame(epoch,i,Stage::failover);
+            else current.stage=Stage::freeze;
+            send(current,replay?"stale":"fresh");
+            std::cout.flush(); // killed processes cannot run destructors
+            if(i+1==announce) std::cerr<<"VLG_ACTIVE_SENDING"<<std::endl;
+            tick();
+        }
     } else if (phase == "pressure") {
         const auto count = amount("VLG_COUNT","1000",1,1000000);
         for (unsigned i=0; i<count && !exit_requested; ++i) {

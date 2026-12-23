@@ -2,6 +2,7 @@
 #include "ros2_egress.hpp"
 #include <vlg/gateway_runtime.hpp>
 #include "someip_ingress.hpp"
+#include "routed_audit.hpp"
 #include <condition_variable>
 #include <exception>
 #include <thread>
@@ -12,10 +13,17 @@ using namespace vlg_app;
 using namespace std::chrono_literals;
 
 class CsvAudit final : public IAuditSink {
+public:
+    RoutedAudit ledger{env("VLG_AUDIT_CSV","")};
+    void transition(std::uint32_t r,std::uint32_t from,std::uint32_t to,const char* why,std::uint64_t at) override {
+        ledger.transition(r,from,to,why,at);
+    }
     void receive(const RoutedFrame& f, Decision d) override {
+        ledger.frame("receive",f,to_string(d),f.decision_ns);
         log("receive", original_frame(f), to_string(d), f.decision_ns);
     }
     void outcome(const RoutedFrame& f, FrameOutcome o, std::uint64_t at) override {
+        ledger.frame("terminal",f,to_string(o),at);
         const bool sent = o == FrameOutcome::forwarded;
         log(sent ? "forward" : o == FrameOutcome::superseded ? "replace" : "drop",
             original_frame(f), sent ? "accepted" : to_string(o), at);
@@ -68,6 +76,7 @@ int main(int argc, char** argv) try {
             std::this_thread::sleep_for(2ms);
         }
         runtime.stop();
+        audit.ledger.flush();
     }
     rclcpp::shutdown();
     return 0;
