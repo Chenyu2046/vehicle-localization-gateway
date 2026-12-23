@@ -1,9 +1,9 @@
 #include "ros2_egress.hpp"
 #include "app_support.hpp"
 namespace vlg_app {
-Ros2Egress::Ros2Egress(const std::shared_ptr<rclcpp::Node>& node)
-    : fix_(node->create_publisher<std_msgs::msg::String>("vlg/fix", rclcpp::QoS(16).best_effort().durability_volatile())),
-      health_(node->create_publisher<std_msgs::msg::String>("vlg/health", rclcpp::QoS(1).reliable().transient_local())) {}
+Ros2Egress::Ros2Egress(const std::shared_ptr<rclcpp::Node>& node,const vlg::EgressConfig& cfg)
+    : fix_(node->create_publisher<std_msgs::msg::String>(cfg.fix_topic, rclcpp::QoS(16).best_effort().durability_volatile())),
+      health_(node->create_publisher<std_msgs::msg::String>(cfg.health_topic, rclcpp::QoS(1).reliable().transient_local())) {}
 bool Ros2Egress::publish_frame(const vlg::RoutedFrame& f) {
     std_msgs::msg::String msg;
     msg.data = vlg::encode(original_frame(f)); // baseline VLG1 keeps source identity
