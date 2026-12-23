@@ -31,7 +31,11 @@ int main() try {
     vlg::SomeIpProvider provider(opts);
     provider.start();
     if (!provider.wait_ready(10s)) throw std::runtime_error("SOME/IP provider not ready");
+    // Optional lab-only transport delay. Capture remains the real instant at
+    // which the synthetic fix was created; never subtract time to fake age.
+    const auto simulated_transit=std::chrono::milliseconds(amount("VLG_SIM_DELIVERY_DELAY_MS","0",0,2000));
     auto send = [&](const Frame& frame, const char* truth) {
+        if(simulated_transit.count()) std::this_thread::sleep_for(simulated_transit);
         const auto body = encode(frame);
         const auto at = mono_ns();
         provider.publish(std::vector<std::uint8_t>(body.begin(), body.end()));
