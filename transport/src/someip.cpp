@@ -87,7 +87,12 @@ public:
         if (role_ == Role::provider) {
             configure_provider();
         } else {
-            for(const auto& b:bindings_) configure_receiver(b,handler);
+            std::set<std::tuple<unsigned,unsigned,unsigned,unsigned>> services;
+            for(const auto& b:bindings_) {
+                configure_receiver(b,handler);
+                if(services.emplace(b.service,b.instance,b.major_version,b.minor_version).second)
+                    observe_availability(b);
+            }
         }
         app_->register_state_handler([this](vsomeip::state_type_e state) {
             if (state != vsomeip::state_type_e::ST_REGISTERED) {
@@ -195,6 +200,7 @@ private:
                         peer_ = client;
                         probe_ = make_probe();
                     } else {
+                        if(!peer_ || *peer_!=client) return true;
                         peer_.reset(); probe_={};
                     }
                     ready_ = false;
@@ -264,16 +270,21 @@ private:
                     fail(std::current_exception());
                 }
             });
-        app_->register_availability_handler(
-            b.service,b.instance, [this,b](vsomeip::service_t, vsomeip::instance_t, bool available) {
-                if(available) {
-                    // A routing host without SD cannot subscribe to a service that
-                    // has not been offered yet. Subscribe on each availability edge.
-                    app_->subscribe(b.service,b.instance,b.eventgroup,b.major_version,b.event);
-                } else set_ready(false);
-            },b.major_version,b.minor_version);
         app_->request_event(b.service,b.instance,b.event,{b.eventgroup}, vsomeip::event_type_e::ET_EVENT,
                             vsomeip::reliability_type_e::RT_RELIABLE);
+    }
+
+    void observe_availability(SomeIpServiceBinding b) {
+        app_->register_availability_handler(b.service,b.instance,
+            [this,b](vsomeip::service_t,vsomeip::instance_t,bool available) {
+                if(!available) {set_ready(false);return;}
+                // One service callback can cover several event handlers.
+                // Installing one availability callback per event would replace
+                // the preceding handler in vSomeIP 3.5 for the same tuple.
+                for(const auto& x:bindings_) if(x.service==b.service && x.instance==b.instance &&
+                    x.major_version==b.major_version && x.minor_version==b.minor_version)
+                    app_->subscribe(x.service,x.instance,x.eventgroup,x.major_version,x.event);
+            },b.major_version,b.minor_version);
     }
 
     void require_started() const {
@@ -286,7 +297,7 @@ private:
         std::lock_guard<std::mutex> lock(mutex_);
         ready_ = ready;
         if (!ready) {
-            peer_.reset();
+            peer_.reset(); probe_={};
         }
         ready_changed_.notify_all();
     }
