@@ -118,6 +118,10 @@ def interrupted(signum, frame):
 
 
 if __name__ == '__main__':
+    if "--axis" in sys.argv and sys.argv[sys.argv.index("--axis")+1:][:1]==["noisy-neighbor"]:
+        from neighbor_benchmark import main
+        main()
+        sys.exit(0)
     signal.signal(signal.SIGTERM, interrupted)
     try:
         benchmark(run.parse_args(paired=True))
