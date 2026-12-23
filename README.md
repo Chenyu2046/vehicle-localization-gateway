@@ -29,6 +29,8 @@ cmake --build build-core -j2
 ctest --test-dir build-core --output-on-failure
 ```
 
+需要一次跑完多源故障、三档干扰、慢端、指标开销五组对照并离线复算时，见[架构全量验收](docs/experiments/qualification.md)。
+
 ## 可选：真正走 SOME/IP 网络路径
 
 默认压测用本地路由。要验证标准 UDP SOME/IP-SD + TCP 接入，用同一镜像运行：

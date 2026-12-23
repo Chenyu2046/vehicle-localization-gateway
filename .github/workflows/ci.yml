@@ -23,6 +23,8 @@ jobs:
         run: docker build --build-arg JOBS=2 -f deploy/Dockerfile -t vlg:local .
       - name: Verify runtime limits, recovery, DDS health and load scenarios
         run: bash deploy/verify.sh evidence 1
+      - name: Exercise the architecture qualification entry point in its restricted Docker profile
+        run: bash deploy/verify-architecture.sh architecture-quick quick
       - name: Preserve run reports and synthetic event traces
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -32,5 +34,9 @@ jobs:
             evidence/**/*.json
             evidence/**/*.csv
             evidence/**/*.log
+            architecture-quick/**/*.json
+            architecture-quick/**/*.csv
+            architecture-quick/**/*.log
+            architecture-quick/**/*.prom
           retention-days: 7
           if-no-files-found: warn
