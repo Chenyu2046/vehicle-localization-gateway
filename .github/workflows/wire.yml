@@ -7,6 +7,7 @@ on:
       - 'include/**'
       - 'transport/**'
       - 'tools/network_stack.py'
+      - 'tools/multiwire*.py'
       - 'tools/report.py'
       - 'deploy/Dockerfile*'
       - 'deploy/verify-network.sh'
@@ -31,10 +32,16 @@ jobs:
         run: docker build --build-arg JOBS=2 -f deploy/Dockerfile -t vlg:local .
       - name: Isolated two-router GNSS through production gateway and ROS 2
         run: bash deploy/verify-network.sh wire-evidence
+      - name: Three simultaneous remote providers, active SIGKILL and independent telemetry delivery
+        run: |
+          python3 tools/multiwire.py run multiwire-evidence
+          python3 tools/multiwire_report.py multiwire-evidence
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
           name: vlg-standard-wire-${{ github.run_id }}
-          path: wire-evidence/
+          path: |
+            wire-evidence/
+            multiwire-evidence/
           retention-days: 7
           if-no-files-found: warn
