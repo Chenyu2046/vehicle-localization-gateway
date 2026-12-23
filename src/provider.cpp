@@ -1,4 +1,5 @@
 #include "app_support.hpp"
+#include "someip_binding.hpp"
 #include <vlg/someip.hpp>
 #include <fstream>
 #include <thread>
@@ -12,7 +13,22 @@ int main() try {
     const auto phase = env("VLG_PHASE", "phase1");
     const auto replay_path = env("VLG_REPLAY_FILE", "replay.vlg");
     const auto interval = std::chrono::microseconds(1000000U / amount("VLG_RATE","50",1,20000));
-    vlg::SomeIpProvider provider;
+    const auto routes=env("VLG_ROUTES","");
+    const auto table=routes.empty()?RouteTable{}:load_routes(routes);
+    const auto selected=amount("VLG_ROUTE_ID","1",1,UINT32_MAX);
+    const auto source=amount("VLG_SOURCE_ID","1",1,UINT32_MAX);
+    SomeIpProviderOptions opts;
+    bool found=false;
+    for(const auto& r:table.routes) for(const auto& e:r.sources) if(r.route_id==selected && e.source_id==source) {
+        opts.binding=binding(r,e); found=true;
+    }
+    if(!found) throw std::invalid_argument("selected route/source does not exist");
+    opts.application_name=env("VLG_APP_NAME","vlg-provider");
+    const auto mode=env("VLG_SUBSCRIPTION_MODE","local");
+    if(mode=="remote") opts.subscription_mode=SubscriptionMode::remote;
+    else if(mode!="local") throw std::invalid_argument("unknown subscription mode");
+    opts.expected_echo_client=static_cast<std::uint16_t>(amount("VLG_ECHO_CLIENT","17665",1,65535));
+    vlg::SomeIpProvider provider(opts);
     provider.start();
     if (!provider.wait_ready(10s)) throw std::runtime_error("SOME/IP provider not ready");
     auto send = [&](const Frame& frame, const char* truth) {
