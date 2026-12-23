@@ -3,6 +3,7 @@
 #include <vlg/gateway_runtime.hpp>
 #include "someip_ingress.hpp"
 #include "routed_audit.hpp"
+#include "metrics_server.hpp"
 #include <condition_variable>
 #include <exception>
 #include <thread>
@@ -14,15 +15,21 @@ using namespace std::chrono_literals;
 
 class CsvAudit final : public IAuditSink {
 public:
+    explicit CsvAudit(MetricsRegistry* registry): metrics(registry) {}
+    MetricsRegistry* metrics;
     RoutedAudit ledger{env("VLG_AUDIT_CSV","")};
     void transition(std::uint32_t r,std::uint32_t from,std::uint32_t to,const char* why,std::uint64_t at) override {
+        if(metrics)metrics->transition(r,from,to,why);
         ledger.transition(r,from,to,why,at);
     }
+    void health(const HealthSnapshot& h) override {if(metrics)metrics->health(h);}
     void receive(const RoutedFrame& f, Decision d) override {
+        if(metrics)metrics->receive(f,d);
         ledger.frame("receive",f,to_string(d),f.decision_ns);
         log("receive", original_frame(f), to_string(d), f.decision_ns);
     }
     void outcome(const RoutedFrame& f, FrameOutcome o, std::uint64_t at) override {
+        if(metrics)metrics->outcome(f,o,at);
         ledger.frame("terminal",f,to_string(o),at);
         const bool sent = o == FrameOutcome::forwarded;
         log(sent ? "forward" : o == FrameOutcome::superseded ? "replace" : "drop",
@@ -60,7 +67,11 @@ int main(int argc, char** argv) try {
     {
         auto node = std::make_shared<rclcpp::Node>("vlg_gateway");
         Ros2Egress egress(node,table);
-        CsvAudit audit;
+        const auto port=amount("VLG_METRICS_PORT","0",0,65535);
+        MetricsRegistry metrics(table);
+        CsvAudit audit(port ? &metrics : nullptr);
+        MetricsServer http(metrics,[]{return audit_stream().dropped();});
+        if(port)http.start(static_cast<std::uint16_t>(port));
         SomeIpIngress ingress(table);
         GatewayRuntime runtime(ingress, egress, audit, table, mode == "gate");
         runtime.start();
@@ -76,6 +87,7 @@ int main(int argc, char** argv) try {
             std::this_thread::sleep_for(2ms);
         }
         runtime.stop();
+        http.stop(); // never race HTTP scrapes with registry or logger destruction
         finish_logs(); // after ingress + scheduler join, before egress destruction
     }
     rclcpp::shutdown();

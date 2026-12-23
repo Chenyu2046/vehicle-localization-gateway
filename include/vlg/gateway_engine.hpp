@@ -160,7 +160,7 @@ private:
         s.has_last_frame=ctx.last.has_value();
         if(ctx.last) s.last_frame=*ctx.last;
         HealthKey key{s.state,s.active_source_id,s.reason,ctx.arbiter?ctx.arbiter->active_epoch():gated_&&ctx.last?ctx.last->origin.epoch:0};
-        if(!ctx.health || key!=*ctx.health) { egress_.publish_health(s); ctx.health=std::move(key); }
+        if(!ctx.health || key!=*ctx.health) { egress_.publish_health(s); audit_.health(s); ctx.health=std::move(key); }
     }
     IEgress& egress_; IAuditSink& audit_;
     std::uint64_t epoch_;
