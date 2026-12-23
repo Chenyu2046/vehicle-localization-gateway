@@ -1,6 +1,11 @@
 {
   "schema": 1,
-  "candidate": "precomputed-exporter-v1",
-  "reason": "Cold-build all five experiments with verified CPU and memory quotas; retain the first hosted result regardless of the paired margin.",
-  "command": "bash deploy/verify-architecture.sh architecture-full full"
+  "candidate": "architecture-v2-stacked-review",
+  "reason": "Freeze the branch code for review. Rebuild the exact same revision for the original baseline, sanitizers, macOS, two- and four-namespace wire, compound faults and full paired experiments.",
+  "command": "bash deploy/verify-architecture.sh architecture-full full",
+  "prior_quota_run": 51418789353,
+  "same_host_predeclared_exporter_probe": "8 pairs; +3.707391 ms paired median exceeded 2 ms. This remains a measured limitation regardless of other outcomes.",
+  "standard_wire_acceptance_run": 51422482918,
+  "external_endurance_run": 51420943091,
+  "merge_authorized": false
 }

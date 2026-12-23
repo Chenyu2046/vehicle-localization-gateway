@@ -1,7 +1,7 @@
 name: Portable core and sanitizers
 on:
   push:
-    paths: ['include/**','src/metrics_server*','src/audit_output*','tests/**','CMakeLists.txt','tools/verify_core.sh','.github/workflows/core.yml']
+    paths: ['deploy/qualification-release.json','include/**','src/metrics_server*','src/audit_output*','tests/**','CMakeLists.txt','tools/verify_core.sh','.github/workflows/core.yml']
   workflow_dispatch:
 permissions:
   contents: read

@@ -3,6 +3,7 @@ on:
   push:
     branches: ["main", "feat/gateway-architecture-*"]
     paths:
+      - 'deploy/qualification-release.json'
       - 'src/**'
       - 'include/**'
       - 'transport/**'
