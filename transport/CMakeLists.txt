@@ -35,6 +35,11 @@ target_include_directories(vlg_someip PUBLIC include PRIVATE "${CMAKE_CURRENT_BI
 target_compile_features(vlg_someip PUBLIC cxx_std_17)
 target_link_libraries(vlg_someip PRIVATE vsomeip3 Threads::Threads)
 
+# Isolated local integration rig: do not tie router lifetime to a fault-injected source.
+add_executable(vlg_local_router src/local_router.cpp)
+target_link_libraries(vlg_local_router PRIVATE vsomeip3 Threads::Threads)
+install(TARGETS vlg_local_router RUNTIME DESTINATION bin)
+
 if(BUILD_TESTING)
   find_package(Python3 3.8 REQUIRED COMPONENTS Interpreter)
   add_executable(vlg_transport_probe tests/probe.cpp)

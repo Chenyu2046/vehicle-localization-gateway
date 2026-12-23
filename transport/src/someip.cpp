@@ -265,14 +265,15 @@ private:
                 }
             });
         app_->register_availability_handler(
-            b.service,b.instance, [this](vsomeip::service_t, vsomeip::instance_t, bool available) {
-                if (!available) {
-                    set_ready(false);
-                }
+            b.service,b.instance, [this,b](vsomeip::service_t, vsomeip::instance_t, bool available) {
+                if(available) {
+                    // A routing host without SD cannot subscribe to a service that
+                    // has not been offered yet. Subscribe on each availability edge.
+                    app_->subscribe(b.service,b.instance,b.eventgroup,b.major_version,b.event);
+                } else set_ready(false);
             },b.major_version,b.minor_version);
         app_->request_event(b.service,b.instance,b.event,{b.eventgroup}, vsomeip::event_type_e::ET_EVENT,
                             vsomeip::reliability_type_e::RT_RELIABLE);
-        app_->subscribe(b.service,b.instance,b.eventgroup,b.major_version,b.event);
     }
 
     void require_started() const {
