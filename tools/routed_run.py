@@ -72,7 +72,7 @@ def run(args):
     env.pop("ROS_LOCALHOST_ONLY",None)
     manifest={"experiment":args.experiment,"policy":args.policy,"fault":args.fault,"domain":args.domain,
               "locality":"same Linux kernel, synthetic sources, vSomeIP local, real Fast DDS",
-              "primary_hz":50,"telemetry_hz":args.telemetry_hz,"duration_s":args.duration,
+              "matrix":args.matrix,"primary_hz":50,"telemetry_hz":args.telemetry_hz,"duration_s":args.duration,
               "binary_sha256":{n:hashlib.sha256(p.read_bytes()).hexdigest() for n,p in bins.items()},
               "complete":False,"clock":"same host CLOCK_MONOTONIC"}
     save(out/"manifest.json",manifest)
@@ -117,14 +117,31 @@ def run(args):
                 pattern=dict(VLG_PATTERN_WARM="60",VLG_FRESH_FOR="2",VLG_FREEZE_FOR="18",
                              VLG_PATTERN_CYCLES="5" if args.experiment=="flap" else "0")
                 if args.fault=="freeze" and args.experiment!="flap":pattern.update(VLG_FREEZE_FOR="100000")
-            primary=sender("primary",1,VLG_ORIGIN_EPOCH="8",**pattern)
+            primary=sender("primary",1,VLG_ORIGIN_EPOCH="1" if args.matrix=="equal_epoch" else "8",**pattern)
             marker(primary,"VLG_ACTIVE_SENDING")
             if args.policy not in ("single","shared_fifo","per_route_isolated"):
                 backup=sender("backup",2,VLG_ORIGIN_EPOCH="1");marker(backup,"VLG_ACTIVE_SENDING")
             if args.experiment=="neighbor":
                 telemetry=sender("telemetry",10,2,VLG_RATE=str(args.telemetry_hz));marker(telemetry,"VLG_ACTIVE_SENDING")
             manifest["observation_start_ns"]=NOW()
-            if args.experiment=="kill":
+            if args.matrix in ("both_down","expired_backup","emergency"):
+                pause(.2)
+                if args.matrix=="expired_backup":
+                    manifest["backup_off_ns"]=signal_child(backup,signal.SIGTERM);pause(.4)
+                manifest["fault_at_ns"]=NOW()
+                if not primary.signal_if_running(signal.SIGSTOP):raise RuntimeError("primary not running")
+                if args.matrix=="both_down":
+                    manifest["backup_off_ns"]=signal_child(backup,signal.SIGTERM)
+                elif args.matrix=="emergency":
+                    pause(.38)
+                    manifest["primary_resume_ns"]=NOW()
+                    if not primary.signal_if_running(signal.SIGCONT):raise RuntimeError("primary disappeared")
+                    pause(.055)
+                    manifest["backup_off_ns"]=signal_child(backup,signal.SIGTERM)
+                pause(args.duration)
+                # Resolve the intentionally paused process without resuming its stream.
+                if args.matrix!="emergency":signal_child(primary,signal.SIGKILL)
+            elif args.experiment=="kill":
                 if args.fault in ("kill","silence"):
                     pause(.35)
                     manifest["fault_at_ns"]=signal_child(primary,signal.SIGKILL if args.fault=="kill" else signal.SIGTERM)
@@ -139,7 +156,9 @@ def run(args):
             manifest["complete"]=True
         finally:
             for c in reversed(list(children.values())):
-                if c.poll() is None:c.signal_if_running(signal.SIGTERM)
+                if c.poll() is None:
+                    c.signal_if_running(signal.SIGCONT)
+                    c.signal_if_running(signal.SIGTERM)
             deadline=NOW()+int(3e9)
             for c in children.values():
                 while c.poll() is None and NOW()<deadline:time.sleep(.01)
@@ -199,14 +218,22 @@ def summarize(out):
         mtr["stable_primary_from_ns"]=stable
         mtr["early_primary_switches"]=sum(1 for r in sw if r["previous_source"]==2 and r["active_source"]==1 and stable and r["at_ns"]<stable)
         if m["policy"]=="hysteresis" and mtr["early_primary_switches"]:err.append("premature primary restoration")
-    if m["experiment"]=="kill" and m["fault"]=="kill":
+    if m["experiment"]=="kill" and m["fault"]=="kill" and m.get("matrix","normal") in ("normal","equal_epoch"):
         if m["resources"]["primary"]["exit_code"]!=-9:err.append("process not killed with SIGKILL")
         if not sent or fault-int(sent[-1]["at_ns"])>100_000_000:err.append("primary not actively sending at kill")
     if m["policy"]=="single" and any(r["source"]==2 for r in f):err.append("single-source leaked alternate fix")
-    if m["policy"] in ("dual","immediate","hysteresis") and not bu:err.append("no accepted backup use after fault")
+    if m["policy"] in ("dual","immediate","hysteresis") and m.get("matrix","normal") not in ("both_down","expired_backup") and not bu:err.append("no accepted backup use after fault")
     if m["experiment"]=="flap":
         if not any(r["previous_source"]==2 and r["active_source"]==1 and r["at_ns"]<=end for r in sw):
             err.append("primary did not demonstrably recover")
+    mode=m.get("matrix","normal")
+    if mode in ("both_down","expired_backup"):
+        no_valid=next((r for r in sw if fault and fault<=r["at_ns"]<=end and r["active_source"]==0),None)
+        if not no_valid or any(r["at_ns"]>=no_valid["at_ns"] and r["at_ns"]<=end for r in f):err.append("stale sources continued to publish")
+        if mode=="expired_backup" and any(r["at_ns"]>=fault and r["source"]==2 for r in f):err.append("expired backup selected")
+    if mode=="emergency":
+        if not any(r["outcome"]=="backup_failed" and r["active_source"]==1 and r["at_ns"]<=end for r in sw):err.append("no emergency primary failback")
+    if mode=="equal_epoch" and {r["origin_epoch"] for r in f}!={1}:err.append("equal epoch condition not met")
     if m["experiment"]=="neighbor" and (not ps or not uses):err.append("empty critical observation window")
     if audit["consumers"]["fast"]["counts"].get("older_epoch",0):err.append("older backup epoch wrongly rejected")
     return {"schema":1,"errors":err,"metrics":mtr,"audit":audit}
@@ -218,7 +245,9 @@ def main():
     p.add_argument("--policy",choices=("single","dual","immediate","hysteresis","shared_fifo","per_route_isolated"),default="dual")
     p.add_argument("--fault",choices=("kill","silence","freeze"),default="kill");p.add_argument("--domain",type=int,default=81)
     p.add_argument("--duration",type=float,default=2.0);p.add_argument("--telemetry-hz",type=int,default=2000);p.add_argument("--tick",type=int,default=2)
+    p.add_argument("--matrix",choices=("normal","equal_epoch","both_down","expired_backup","emergency"),default="normal")
     a=p.parse_args()
+    if a.matrix!="normal" and (a.experiment!="kill" or a.policy!="dual"):p.error("matrix cases require dual kill topology")
     policies={"kill":("single","dual"),"flap":("immediate","hysteresis"),"neighbor":("shared_fifo","per_route_isolated")}
     if a.policy not in policies[a.experiment] or not 0<a.duration<=180 or not 1000<=a.telemetry_hz<=8000 or not 0<=a.domain<=100:
         p.error("invalid experiment, paired policy, bounded rate, duration or local domain")

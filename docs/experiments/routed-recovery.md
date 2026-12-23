@@ -21,3 +21,15 @@ python3 -c 'from pathlib import Path; from tools.routed_run import summarize; im
 **Local observation (one run per arm, not a performance guarantee).** With 50 Hz synthetic sources and a 200 ms TTL, active primary kill to first accepted backup use was 185.735 ms, while last valid primary capture to detection was 201.066 ms. The signal was issued between samples; the second interval need not be shorter than the first. In the single-source arm, no recovery was observed before the end of its 1,525.941 ms post-output window. Across five scripted primary freeze bursts, immediate restoration switched back to primary four times before the stable period; the hysteresis policy switched back early zero times. All six acceptance runs (kill A/B, unstable-recovery A/B, silence, freeze) had zero unmatched terminal outcomes.
 
 The arbiter detects expiry and chooses the new source in the same evaluation step; decision-to-switch is recorded as the same event, **not** a measured CPU execution time. Independent summaries retain raw monotonic timestamps and binary hashes. In a no-recovery arm, return `null` rather than inventing a recovery latency. The unobserved tail after the last output is right-censored and reported separately.
+
+### Fault matrix
+
+| Case | Source of evidence |
+|---|---|
+| Primary repeats the same original sample; primary goes silent; active primary killed | Real `--fault freeze/silence/kill` traces |
+| Repeated short-lived primary recoveries | Real `--experiment flap`, stable versus immediate restoration |
+| Both origins use epoch 1 | Real `--matrix equal_epoch` |
+| Backup starts with epoch 1 after primary epoch 8 | Default dual kill case; consumer rejects no sample as an older epoch |
+| Primary and backup both stop; standby expired before primary dies | Real `--matrix both_down/expired_backup`; assert no publication after no-valid-source transition |
+| Old primary sample still in its mailbox at switch | Deterministic `vlg_failover_engine_test` using an injected clock and a deliberately undrained slot. We do not claim to force this precise scheduler interleaving with Linux signals. |
+| Emergency restore before minimum hold | Real `--matrix emergency`: suspend primary, let backup take over, resume primary, then stop backup; assert the actual `backup_failed` transition |

@@ -1,0 +1,516 @@
+{
+  "description": "One local native run per variant. Raw ledgers, hashes, binary provenance, topology and logs are archived separately. These are synthetic single-host results.",
+  "arms": {
+    "exp2-dual-freeze": {
+      "errors": [],
+      "metrics": {
+        "accepted_uses": 120,
+        "backup_forward_ns": 2395281734922,
+        "backup_use_ns": 2395282203517,
+        "coverage_vs_50Hz": 0.9212254339246146,
+        "decision_to_backup_ms": 0,
+        "decision_to_first_forward_ms": 14.212047,
+        "detection_ns": 2395267522875,
+        "end_gap_ms": 14.125356,
+        "fault_at_ns": 2395088817514,
+        "fault_to_first_backup_use_ms": 193.386003,
+        "gateway_cpu_pct": 17.898827582274986,
+        "gateway_peak_rss_mib": 24.734375,
+        "largest_observed_silence_ms": 214.123128,
+        "max_output_gap_ms": 214.123128,
+        "observation_ms": 2605.225509,
+        "primary_failure_detect_ms": 200.509712,
+        "primary_sent_fresh": 41,
+        "switches_after_fault": [
+          [
+            1,
+            2,
+            "primary_stale",
+            2395267522875
+          ]
+        ],
+        "use_age_p99_ms": 19.599108
+      },
+      "routes": {
+        "1": {
+          "accepted": 209,
+          "publish_age_p99_ns": 18379122,
+          "received": 298,
+          "rejected": {
+            "duplicate": 89
+          },
+          "terminal": {
+            "forwarded": 148,
+            "standby_discarded": 61
+          },
+          "unaccounted_outcomes": 0
+        }
+      }
+    },
+    "exp2-dual-kill": {
+      "errors": [],
+      "metrics": {
+        "accepted_uses": 84,
+        "backup_forward_ns": 2329202082359,
+        "backup_use_ns": 2329202457829,
+        "coverage_vs_50Hz": 0.8989337029807221,
+        "decision_to_backup_ms": 0,
+        "decision_to_first_forward_ms": 0.539632,
+        "detection_ns": 2329201542727,
+        "end_gap_ms": 5.148961,
+        "fault_at_ns": 2329016722565,
+        "fault_to_first_backup_use_ms": 185.735264,
+        "gateway_cpu_pct": 16.636341172922652,
+        "gateway_peak_rss_mib": 24.56640625,
+        "largest_observed_silence_ms": 200.778217,
+        "max_output_gap_ms": 200.778217,
+        "observation_ms": 1868.880869,
+        "primary_failure_detect_ms": 201.065705,
+        "primary_sent_fresh": 18,
+        "switches_after_fault": [
+          [
+            1,
+            2,
+            "primary_stale",
+            2329201542727
+          ]
+        ],
+        "use_age_p99_ms": 35.798566
+      },
+      "routes": {
+        "1": {
+          "accepted": 142,
+          "publish_age_p99_ns": 27387110,
+          "received": 142,
+          "rejected": {},
+          "terminal": {
+            "forwarded": 103,
+            "standby_discarded": 37,
+            "superseded": 2
+          },
+          "unaccounted_outcomes": 0
+        }
+      }
+    },
+    "exp2-dual-silence": {
+      "errors": [],
+      "metrics": {
+        "accepted_uses": 75,
+        "backup_forward_ns": 2391659148027,
+        "backup_use_ns": 2391662251982,
+        "coverage_vs_50Hz": 0.8868683117192104,
+        "decision_to_backup_ms": 0,
+        "decision_to_first_forward_ms": 14.335063,
+        "detection_ns": 2391644812964,
+        "end_gap_ms": 15.532038,
+        "fault_at_ns": 2391459975262,
+        "fault_to_first_backup_use_ms": 202.27672,
+        "gateway_cpu_pct": 16.462711671881205,
+        "gateway_peak_rss_mib": 24.46484375,
+        "largest_observed_silence_ms": 212.639306,
+        "max_output_gap_ms": 212.639306,
+        "observation_ms": 1691.344679,
+        "primary_failure_detect_ms": 201.856237,
+        "primary_sent_fresh": 18,
+        "switches_after_fault": [
+          [
+            1,
+            2,
+            "primary_stale",
+            2391644812964
+          ]
+        ],
+        "use_age_p99_ms": 11.389736
+      },
+      "routes": {
+        "1": {
+          "accepted": 132,
+          "publish_age_p99_ns": 9282395,
+          "received": 132,
+          "rejected": {},
+          "terminal": {
+            "forwarded": 95,
+            "standby_discarded": 37
+          },
+          "unaccounted_outcomes": 0
+        }
+      }
+    },
+    "exp2-matrix-both_down": {
+      "errors": [],
+      "metrics": {
+        "accepted_uses": 10,
+        "backup_forward_ns": null,
+        "backup_use_ns": null,
+        "coverage_vs_50Hz": 0.16554832619442872,
+        "decision_to_backup_ms": null,
+        "decision_to_first_forward_ms": null,
+        "detection_ns": null,
+        "end_gap_ms": 1011.13661,
+        "fault_at_ns": 2478588541360,
+        "fault_to_first_backup_use_ms": null,
+        "gateway_cpu_pct": 8.289395177282405,
+        "gateway_peak_rss_mib": 24.34765625,
+        "largest_observed_silence_ms": 1011.13661,
+        "max_output_gap_ms": 22.00763,
+        "observation_ms": 1208.106446,
+        "primary_failure_detect_ms": null,
+        "primary_sent_fresh": 10,
+        "switches_after_fault": [
+          [
+            1,
+            0,
+            "both_stale",
+            2478783065340
+          ]
+        ],
+        "use_age_p99_ms": 1.69516
+      },
+      "routes": {
+        "1": {
+          "accepted": 50,
+          "publish_age_p99_ns": 12199018,
+          "received": 50,
+          "rejected": {},
+          "terminal": {
+            "forwarded": 30,
+            "standby_discarded": 20
+          },
+          "unaccounted_outcomes": 0
+        }
+      }
+    },
+    "exp2-matrix-emergency": {
+      "errors": [],
+      "metrics": {
+        "accepted_uses": 63,
+        "backup_forward_ns": 2484013017393,
+        "backup_use_ns": 2484014519003,
+        "coverage_vs_50Hz": 0.763085653969417,
+        "decision_to_backup_ms": 0,
+        "decision_to_first_forward_ms": 11.178975,
+        "detection_ns": 2484001838418,
+        "end_gap_ms": 11.664973,
+        "fault_at_ns": 2483805136916,
+        "fault_to_first_backup_use_ms": 209.382087,
+        "gateway_cpu_pct": 7.645959196796237,
+        "gateway_peak_rss_mib": 24.5703125,
+        "largest_observed_silence_ms": 211.701462,
+        "max_output_gap_ms": 211.701462,
+        "observation_ms": 1651.190785,
+        "primary_failure_detect_ms": 201.427521,
+        "primary_sent_fresh": 82,
+        "switches_after_fault": [
+          [
+            1,
+            2,
+            "primary_stale",
+            2484001838418
+          ],
+          [
+            2,
+            1,
+            "backup_failed",
+            2484433367920
+          ]
+        ],
+        "use_age_p99_ms": 2.314221
+      },
+      "routes": {
+        "1": {
+          "accepted": 144,
+          "publish_age_p99_ns": 2776128,
+          "received": 144,
+          "rejected": {},
+          "terminal": {
+            "forwarded": 82,
+            "standby_discarded": 61,
+            "superseded": 1
+          },
+          "unaccounted_outcomes": 0
+        }
+      }
+    },
+    "exp2-matrix-equal_epoch": {
+      "errors": [],
+      "metrics": {
+        "accepted_uses": 60,
+        "backup_forward_ns": 2476296688500,
+        "backup_use_ns": 2476297027229,
+        "coverage_vs_50Hz": 0.8709749553641121,
+        "decision_to_backup_ms": 0,
+        "decision_to_first_forward_ms": 5.188205,
+        "detection_ns": 2476291500295,
+        "end_gap_ms": 5.544503,
+        "fault_at_ns": 2476104525863,
+        "fault_to_first_backup_use_ms": 192.501366,
+        "gateway_cpu_pct": 9.975174534578565,
+        "gateway_peak_rss_mib": 24.66796875,
+        "largest_observed_silence_ms": 205.536399,
+        "max_output_gap_ms": 205.536399,
+        "observation_ms": 1377.766367,
+        "primary_failure_detect_ms": 200.782033,
+        "primary_sent_fresh": 18,
+        "switches_after_fault": [
+          [
+            1,
+            2,
+            "primary_stale",
+            2476291500295
+          ]
+        ],
+        "use_age_p99_ms": 10.851512
+      },
+      "routes": {
+        "1": {
+          "accepted": 117,
+          "publish_age_p99_ns": 6557519,
+          "received": 117,
+          "rejected": {},
+          "terminal": {
+            "forwarded": 80,
+            "standby_discarded": 37
+          },
+          "unaccounted_outcomes": 0
+        }
+      }
+    },
+    "exp2-matrix-expired_backup": {
+      "errors": [],
+      "metrics": {
+        "accepted_uses": 31,
+        "backup_forward_ns": null,
+        "backup_use_ns": null,
+        "coverage_vs_50Hz": 0.3850469869360314,
+        "decision_to_backup_ms": null,
+        "decision_to_first_forward_ms": null,
+        "detection_ns": null,
+        "end_gap_ms": 1005.53025,
+        "fault_at_ns": 2481411167026,
+        "fault_to_first_backup_use_ms": null,
+        "gateway_cpu_pct": 10.806620468060768,
+        "gateway_peak_rss_mib": 24.47265625,
+        "largest_observed_silence_ms": 1005.53025,
+        "max_output_gap_ms": 23.419735,
+        "observation_ms": 1610.193096,
+        "primary_failure_detect_ms": null,
+        "primary_sent_fresh": 31,
+        "switches_after_fault": [
+          [
+            1,
+            0,
+            "both_stale",
+            2481608704286
+          ]
+        ],
+        "use_age_p99_ms": 15.979077
+      },
+      "routes": {
+        "1": {
+          "accepted": 71,
+          "publish_age_p99_ns": 3978607,
+          "received": 71,
+          "rejected": {},
+          "terminal": {
+            "forwarded": 51,
+            "standby_discarded": 20
+          },
+          "unaccounted_outcomes": 0
+        }
+      }
+    },
+    "exp2-single-kill": {
+      "errors": [],
+      "metrics": {
+        "accepted_uses": 18,
+        "backup_forward_ns": null,
+        "backup_use_ns": null,
+        "coverage_vs_50Hz": 0.19165748762614673,
+        "decision_to_backup_ms": null,
+        "decision_to_first_forward_ms": null,
+        "detection_ns": null,
+        "end_gap_ms": 1525.941466,
+        "fault_at_ns": 2332065587408,
+        "fault_to_first_backup_use_ms": null,
+        "gateway_cpu_pct": 9.583823068283863,
+        "gateway_peak_rss_mib": 24.2265625,
+        "largest_observed_silence_ms": 1525.941466,
+        "max_output_gap_ms": 22.4147,
+        "observation_ms": 1878.350825,
+        "primary_failure_detect_ms": null,
+        "primary_sent_fresh": 18,
+        "switches_after_fault": [],
+        "use_age_p99_ms": 3.318168
+      },
+      "routes": {
+        "1": {
+          "accepted": 28,
+          "publish_age_p99_ns": 3830869,
+          "received": 28,
+          "rejected": {},
+          "terminal": {
+            "forwarded": 28
+          },
+          "unaccounted_outcomes": 0
+        }
+      }
+    },
+    "exp3-hysteresis": {
+      "errors": [],
+      "metrics": {
+        "accepted_uses": 216,
+        "backup_forward_ns": 2342303328726,
+        "backup_use_ns": 2342303636159,
+        "coverage_vs_50Hz": 0.9579653182795376,
+        "decision_to_backup_ms": 0,
+        "decision_to_first_forward_ms": 11.609788,
+        "detection_ns": 2342291718938,
+        "early_primary_switches": 0,
+        "end_gap_ms": 9.541877,
+        "fault_at_ns": 2342111698017,
+        "fault_to_first_backup_use_ms": 191.938142,
+        "gateway_cpu_pct": 12.458011493180733,
+        "gateway_peak_rss_mib": 24.60546875,
+        "largest_observed_silence_ms": 209.123628,
+        "max_output_gap_ms": 209.123628,
+        "observation_ms": 4509.557828,
+        "primary_failure_detect_ms": 200.058554,
+        "primary_sent_fresh": 135,
+        "stable_primary_from_ns": 2344071794853,
+        "switches_after_fault": [
+          [
+            1,
+            2,
+            "primary_stale",
+            2342291718938
+          ],
+          [
+            2,
+            1,
+            "primary_recovered",
+            2344372946502
+          ]
+        ],
+        "use_age_p99_ms": 18.608467
+      },
+      "routes": {
+        "1": {
+          "accepted": 396,
+          "publish_age_p99_ns": 17640993,
+          "received": 486,
+          "rejected": {
+            "duplicate": 90
+          },
+          "terminal": {
+            "forwarded": 236,
+            "standby_discarded": 160
+          },
+          "unaccounted_outcomes": 0
+        }
+      }
+    },
+    "exp3-immediate": {
+      "errors": [],
+      "metrics": {
+        "accepted_uses": 180,
+        "backup_forward_ns": 2336083239486,
+        "backup_use_ns": 2336084163877,
+        "coverage_vs_50Hz": 0.7993437102151716,
+        "decision_to_backup_ms": 0,
+        "decision_to_first_forward_ms": 11.609257,
+        "detection_ns": 2336071630229,
+        "early_primary_switches": 4,
+        "end_gap_ms": 2.030771,
+        "fault_at_ns": 2335891071419,
+        "fault_to_first_backup_use_ms": 193.092458,
+        "gateway_cpu_pct": 12.67485747705141,
+        "gateway_peak_rss_mib": 24.54296875,
+        "largest_observed_silence_ms": 212.796466,
+        "max_output_gap_ms": 212.796466,
+        "observation_ms": 4503.694661,
+        "primary_failure_detect_ms": 200.585691,
+        "primary_sent_fresh": 136,
+        "stable_primary_from_ns": 2337851140465,
+        "switches_after_fault": [
+          [
+            1,
+            2,
+            "primary_stale",
+            2336071630229
+          ],
+          [
+            2,
+            1,
+            "primary_recovered",
+            2336252297679
+          ],
+          [
+            1,
+            2,
+            "primary_stale",
+            2336472326789
+          ],
+          [
+            2,
+            1,
+            "primary_recovered",
+            2336651405877
+          ],
+          [
+            1,
+            2,
+            "primary_stale",
+            2336871551338
+          ],
+          [
+            2,
+            1,
+            "primary_recovered",
+            2337051311968
+          ],
+          [
+            1,
+            2,
+            "primary_stale",
+            2337271246882
+          ],
+          [
+            2,
+            1,
+            "primary_recovered",
+            2337451373753
+          ],
+          [
+            1,
+            2,
+            "primary_stale",
+            2337671463991
+          ],
+          [
+            2,
+            1,
+            "primary_recovered",
+            2337851798164
+          ]
+        ],
+        "use_age_p99_ms": 25.73982
+      },
+      "routes": {
+        "1": {
+          "accepted": 397,
+          "publish_age_p99_ns": 5751163,
+          "received": 487,
+          "rejected": {
+            "duplicate": 90
+          },
+          "terminal": {
+            "forwarded": 200,
+            "standby_discarded": 196,
+            "superseded": 1
+          },
+          "unaccounted_outcomes": 0
+        }
+      }
+    }
+  }
+}
