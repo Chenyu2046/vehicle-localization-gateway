@@ -31,5 +31,5 @@ The arbiter detects expiry and chooses the new source in the same evaluation ste
 | Both origins use epoch 1 | Real `--matrix equal_epoch` |
 | Backup starts with epoch 1 after primary epoch 8 | Default dual kill case; consumer rejects no sample as an older epoch |
 | Primary and backup both stop; standby expired before primary dies | Real `--matrix both_down/expired_backup`; assert no publication after no-valid-source transition |
-| Old primary sample still in its mailbox at switch | Deterministic `vlg_failover_engine_test` using an injected clock and a deliberately undrained slot. We do not claim to force this precise scheduler interleaving with Linux signals. |
+| Old primary sample still in its mailbox at switch | Deterministic `vlg_failover_engine_test` using an injected clock and a deliberately undrained slot. Additionally, `tests/pending_slot_test.py` injects a test-only scheduler latch into the real middleware adapters. FIFO and isolated modes must retire that slot and deliver the backup. This is not a claim about the timing of an arbitrary uninstrumented run. |
 | Emergency restore before minimum hold | Real `--matrix emergency`: suspend primary, let backup take over, resume primary, then stop backup; assert the actual `backup_failed` transition |
