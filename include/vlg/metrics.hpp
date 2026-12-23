@@ -4,7 +4,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <iomanip>
+#include <charconv>
+#include <vector>
 #include <locale>
 #include <map>
 #include <memory>
@@ -37,12 +38,49 @@ class MetricsRegistry {
     Route* get(std::uint32_t id) noexcept{return const_cast<Route*>(static_cast<const MetricsRegistry&>(*this).get(id));}
     static std::uint64_t val(const Count& c)noexcept{return c.load(std::memory_order_relaxed);}
     static void incr(Count& c,std::uint64_t n=1)noexcept{c.fetch_add(n,std::memory_order_relaxed);}
+    enum class Field { plain, active, first_bucket, bucket, seconds_sum, count };
+    struct Series {std::string prefix;const Count* value;Field field;};
+    inline static constexpr std::string_view metadata_=
+        "# TYPE vlg_received_total counter\n# TYPE vlg_forwarded_total counter\n"
+        "# TYPE vlg_rejected_total counter\n# TYPE vlg_outcome_total counter\n"
+        "# TYPE vlg_failover_total counter\n# TYPE vlg_audit_dropped_total counter\n"
+        "# TYPE vlg_active_source gauge\n# TYPE vlg_sample_age_seconds histogram\n"
+        "vlg_audit_dropped_total ";
+    static void integer(std::string& out,std::uint64_t n) {
+        char b[24];auto r=std::to_chars(b,b+sizeof(b),n);out.append(b,r.ptr);
+    }
+    void build_series() {
+        reserve_=metadata_.size()+24;
+        auto add=[&](std::string prefix,const Count* value,Field kind=Field::plain){
+            reserve_+=prefix.size()+24;series_.push_back({std::move(prefix),value,kind});
+        };
+        for(const auto& p:routes_) {
+            const auto& r=*p.second;const auto route="route=\""+std::to_string(p.first)+"\"";
+            for(const auto& kv:r.sources){
+                const auto src=route+",source=\""+std::to_string(kv.first)+"\"";const auto& s=kv.second;
+                add("vlg_received_total{"+src+"} ",&s.received);
+                add("vlg_forwarded_total{"+src+"} ",&s.forwarded);
+                for(unsigned i=0;i<s.rejected.size();++i)
+                    add("vlg_rejected_total{"+src+",reason=\""+to_string(static_cast<Decision>(i+1))+"\"} ",&s.rejected[i]);
+            }
+            for(unsigned i=0;i<r.outcomes.size();++i)
+                add("vlg_outcome_total{"+route+",outcome=\""+to_string(static_cast<FrameOutcome>(i+1))+"\"} ",&r.outcomes[i]);
+            for(unsigned i=0;i<r.failovers.size();++i)
+                add("vlg_failover_total{"+route+",reason=\""+handovers_[i]+"\"} ",&r.failovers[i]);
+            add("vlg_active_source{"+route+"} ",&r.health,Field::active);
+            for(unsigned i=0;i<r.histogram.size();++i)
+                add("vlg_sample_age_seconds_bucket{"+route+",le=\""+labels_[i]+"\"} ",&r.histogram[i],i?Field::bucket:Field::first_bucket);
+            add("vlg_sample_age_seconds_sum{"+route+"} ",&r.sum_ns,Field::seconds_sum);
+            add("vlg_sample_age_seconds_count{"+route+"} ",nullptr,Field::count);
+        }
+    }
 public:
     explicit MetricsRegistry(const RouteTable& t){
         for(const auto& cfg:t.routes){
             auto r=std::make_unique<Route>();for(const auto& s:cfg.sources)r->sources.try_emplace(s.source_id);
             routes_.emplace(cfg.route_id,std::move(r));
         }
+        build_series();
     }
     void receive(const RoutedFrame& f,Decision d) noexcept{
         auto* r=get(f.route_id);if(!r)return;
@@ -82,36 +120,32 @@ public:
         out<<"]}\n";return out.str();
     }
     std::string prometheus(std::uint64_t dropped=0)const{
-        std::ostringstream out;out.imbue(std::locale::classic());
-        for(const char* name:{"received_total","forwarded_total","rejected_total","outcome_total","failover_total","audit_dropped_total"})
-            out<<"# TYPE vlg_"<<name<<" counter\n";
-        out<<"# TYPE vlg_active_source gauge\n# TYPE vlg_sample_age_seconds histogram\n";
-        out<<"vlg_audit_dropped_total "<<dropped<<'\n';
-        for(const auto& p:routes_){
-            const auto& r=*p.second;const auto route="route=\""+std::to_string(p.first)+"\"";
-            for(const auto& kv:r.sources){
-                const auto src=route+",source=\""+std::to_string(kv.first)+"\"";const auto& s=kv.second;
-                out<<"vlg_received_total{"<<src<<"} "<<val(s.received)<<'\n';
-                out<<"vlg_forwarded_total{"<<src<<"} "<<val(s.forwarded)<<'\n';
-                for(unsigned i=0;i<s.rejected.size();++i)
-                    out<<"vlg_rejected_total{"<<src<<",reason=\""<<to_string(static_cast<Decision>(i+1))<<"\"} "<<val(s.rejected[i])<<'\n';
+        // Prefixes and atomic addresses are immutable after construction.
+        // Snapshot the disjoint buckets once; use the same cumulative value
+        // for +Inf and _count even while updates continue during this scrape.
+        std::string out;out.reserve(reserve_);out.append(metadata_);
+        integer(out,dropped);out.push_back('\n');std::uint64_t cumulative=0;
+        for(const auto& s:series_) {
+            out.append(s.prefix);const auto value=s.value?val(*s.value):0;
+            switch(s.field) {
+            case Field::plain:integer(out,value);break;
+            case Field::active:integer(out,value>>16);break;
+            case Field::first_bucket:cumulative=value;integer(out,cumulative);break;
+            case Field::bucket:cumulative+=value;integer(out,cumulative);break;
+            case Field::seconds_sum:{
+                integer(out,value/1000000000);out.push_back('.');
+                char buf[10];auto r=std::to_chars(buf,buf+sizeof(buf),value%1000000000);
+                out.append(9-static_cast<std::size_t>(r.ptr-buf),'0');out.append(buf,r.ptr);break;
             }
-            for(unsigned i=0;i<r.outcomes.size();++i)
-                out<<"vlg_outcome_total{"<<route<<",outcome=\""<<to_string(static_cast<FrameOutcome>(i+1))<<"\"} "<<val(r.outcomes[i])<<'\n';
-            for(unsigned i=0;i<r.failovers.size();++i)
-                out<<"vlg_failover_total{"<<route<<",reason=\""<<handovers_[i]<<"\"} "<<val(r.failovers[i])<<'\n';
-            out<<"vlg_active_source{"<<route<<"} "<<(val(r.health)>>16)<<'\n';
-            std::uint64_t cumulative=0;
-            for(unsigned i=0;i<r.histogram.size();++i){
-                cumulative+=val(r.histogram[i]);
-                out<<"vlg_sample_age_seconds_bucket{"<<route<<",le=\""<<labels_[i]<<"\"} "<<cumulative<<'\n';
+            case Field::count:integer(out,cumulative);break;
             }
-            const auto sum=val(r.sum_ns);
-            out<<"vlg_sample_age_seconds_sum{"<<route<<"} "<<sum/1000000000<<'.'<<std::setw(9)<<std::setfill('0')<<sum%1000000000<<'\n';
-            out<<"vlg_sample_age_seconds_count{"<<route<<"} "<<cumulative<<'\n';
+            out.push_back('\n');
         }
-        return out.str();
+        return out;
     }
-private:std::map<std::uint32_t,std::unique_ptr<Route>> routes_;
+private:
+    std::map<std::uint32_t,std::unique_ptr<Route>> routes_;
+    std::vector<Series> series_;
+    std::size_t reserve_{0};
 };
 } // namespace vlg
